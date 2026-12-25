@@ -1,0 +1,186 @@
+namespace bamp
+
+priv fn song(path: str, dur: f64) -> Track {
+    Track {
+        path: path.clone(),
+        title: title_from_filename(path),
+        artist: "Artist",
+        album: "Album",
+        year: "2024",
+        format: "FLAC",
+        duration: dur,
+        sample_rate: 44100,
+        number: 0,
+    }
+}
+
+priv fn tracks3() -> Vec<Track> {
+    let v: Vec<Track> = []
+    v.push(song("/m/a/01. One.flac", 100.0))
+    v.push(song("/m/a/02. Two.flac", 200.0))
+    v.push(song("/m/a/03. Three.flac", 300.0))
+    v
+}
+
+priv fn is_load(e: Effect, want: u64) -> bool {
+    match e {
+        .Load { index } => index == want,
+        _ => false,
+    }
+}
+
+priv fn is_pause(e: Effect, want: bool) -> bool {
+    match e {
+        .SetPause { paused } => paused == want,
+        _ => false,
+    }
+}
+
+priv fn is_seek(e: Effect, want: f64) -> bool {
+    match e {
+        .SeekAbs { secs } => secs == want,
+        _ => false,
+    }
+}
+
+priv fn is_vol(e: Effect, want: u64) -> bool {
+    match e {
+        .SetVolume { volume } => volume == want,
+        _ => false,
+    }
+}
+
+test "space starts the selected track, pauses, and resumes" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    assert p.state is .Stopped
+    assert is_load(player_toggle(mut p, 1), 1)
+    assert p.state is .Playing && p.current == 1 && p.duration == 200.0
+    assert is_pause(player_toggle(mut p, 1), true)
+    assert p.state is .Paused
+    assert is_pause(player_toggle(mut p, 1), false)
+    assert p.state is .Playing
+}
+
+test "next and previous follow the order and stop at the end without repeat" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    let _ = player_toggle(mut p, 0)
+    assert is_load(player_next(mut p), 1)
+    assert is_load(player_next(mut p), 2)
+    assert player_next(mut p) is Effect.Stop
+    assert p.state is .Stopped && p.current == 2
+    assert player_prev(mut p) is Effect.None
+    let _ = player_toggle(mut p, 2)
+    assert is_load(player_prev(mut p), 1)
+    assert p.time_pos == 0.0
+}
+
+test "previous restarts a track after three seconds and wraps with repeat all" {
+    let p: Player = player_new(tracks3(), false, .All, 80)
+    let _ = player_toggle(mut p, 1)
+    p.time_pos = 10.0
+    assert is_seek(player_prev(mut p), 0.0)
+    assert p.current == 1
+    p.time_pos = 0.0
+    assert is_load(player_prev(mut p), 0)
+    assert is_load(player_prev(mut p), 2)
+    assert is_load(player_next(mut p), 0)
+}
+
+test "track end honors repeat off, all and one" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    let _ = player_toggle(mut p, 2)
+    assert player_track_end(mut p) is Effect.Stop
+    assert p.state is .Stopped
+    let p2: Player = player_new(tracks3(), false, .All, 80)
+    let _ = player_toggle(mut p2, 2)
+    assert is_load(player_track_end(mut p2), 0)
+    let p3: Player = player_new(tracks3(), false, .One, 80)
+    let _ = player_toggle(mut p3, 1)
+    assert is_load(player_track_end(mut p3), 1)
+    assert p3.state is .Playing
+}
+
+test "repeat cycles off, all, one" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    player_cycle_repeat(mut p)
+    assert p.repeat is .All
+    player_cycle_repeat(mut p)
+    assert p.repeat is .One
+    player_cycle_repeat(mut p)
+    assert p.repeat is .Off
+}
+
+test "shuffle keeps the current track first and visits every track once" {
+    let p: Player = player_new(tracks3(), true, .Off, 80)
+    assert p.order.len() == 3
+    assert p.order[0] == 0
+    let seen: [bool; 3] = [false, false, false]
+    let a: u64 = p.order[0]
+    let b: u64 = p.order[1]
+    let c: u64 = p.order[2]
+    seen[a] = true
+    seen[b] = true
+    seen[c] = true
+    assert seen[0] && seen[1] && seen[2]
+    let p2: Player = player_new(tracks3(), false, .Off, 80)
+    let _ = player_toggle(mut p2, 1)
+    player_toggle_shuffle(mut p2)
+    assert p2.shuffle && p2.order[0] == 1 && p2.order_pos == 0
+    assert is_load(player_next(mut p2), p2.order[1])
+    player_toggle_shuffle(mut p2)
+    assert !p2.shuffle && p2.order_pos == p2.current && p2.order[0] == 0 && p2.order[2] == 2
+}
+
+test "seeking clamps to the track and is ignored while stopped" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    assert player_seek_rel(mut p, 5.0) is Effect.None
+    let _ = player_toggle(mut p, 0)
+    assert is_seek(player_seek_rel(mut p, 5.0), 5.0)
+    assert is_seek(player_seek_rel(mut p, -30.0), 0.0)
+    p.time_pos = 95.0
+    assert is_seek(player_seek_rel(mut p, 30.0), 100.0)
+}
+
+test "volume steps clamp, changes unmute, and mute remembers the level" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    assert is_vol(player_adjust_volume(mut p, 25), 100)
+    assert p.volume == 100 && !p.muted
+    assert is_vol(player_adjust_volume(mut p, -150), 0)
+    assert p.volume == 0
+    assert is_vol(player_adjust_volume(mut p, 1000), 100)
+    assert is_vol(player_toggle_mute(mut p), 0)
+    assert p.muted && p.last_volume == 100
+    assert is_vol(player_adjust_volume(mut p, 5), 5)
+    assert !p.muted && p.volume == 5
+    assert is_vol(player_toggle_mute(mut p), 0)
+    assert is_vol(player_toggle_mute(mut p), 5)
+    assert !p.muted && p.volume == 5
+}
+
+test "mpv events update time, duration and metadata of the current track" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    let _ = player_toggle(mut p, 1)
+    player_apply_time(mut p, 12.5)
+    assert p.time_pos == 12.5
+    player_apply_duration(mut p, 210.5)
+    assert p.duration == 210.5 && p.tracks[1].duration == 210.5
+    player_apply_metadata(mut p, Tags { artist: "New Artist", title: "New Title", album: "New Album", year: "2020-05-01" }, 48000)
+    assert p.tracks[1].artist == "New Artist"
+    assert p.tracks[1].title == "New Title"
+    assert p.tracks[1].album == "New Album"
+    assert p.tracks[1].year == "2020"
+    assert p.tracks[1].sample_rate == 48000
+    player_apply_pause(mut p, true)
+    assert p.state is .Paused
+    player_stop(mut p)
+    assert p.state is .Stopped && p.time_pos == 0.0
+    player_apply_time(mut p, 33.0)
+    assert p.time_pos == 0.0
+}
+
+test "upcoming lists the next shuffled tracks" {
+    let p: Player = player_new(tracks3(), false, .Off, 80)
+    let _ = player_toggle(mut p, 0)
+    let up: Vec<u64> = player_upcoming(p, 5)
+    assert up.len() == 2 && up[0] == 1 && up[1] == 2
+}

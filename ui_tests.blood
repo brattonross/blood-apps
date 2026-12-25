@@ -1,0 +1,252 @@
+namespace bamp
+
+priv fn uit_key(c: u32) -> terminal.Event {
+    terminal.Event.Key { code: c, mods: 0u8, kind: terminal.KEY_PRESS }
+}
+
+priv fn uit_key_mod(c: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code: c, mods, kind: terminal.KEY_PRESS }
+}
+
+priv fn uit_song(i: u64, title: str, artist: str, dur: f64) -> Track {
+    Track {
+        path: "/music/${i}.flac",
+        title: title.clone(),
+        artist: artist.clone(),
+        album: "Album Name",
+        year: "2024",
+        format: "FLAC",
+        duration: dur,
+        sample_rate: 44100,
+        number: i,
+    }
+}
+
+priv fn uit_test_tracks() -> Vec<Track> {
+    let v: Vec<Track> = []
+    v.push(uit_song(1, "First Light", "The Band", 100.0))
+    v.push(uit_song(2, "Two Rivers", "The Band", 200.0))
+    v.push(uit_song(3, "Third Rail", "Other Artist", 300.0))
+    v.push(uit_song(4, "Night Song", "Other Artist", 400.0))
+    v
+}
+
+priv fn uit_test_ui() -> Ui {
+    let p: Player = player_new(uit_test_tracks(), false, .Off, 80)
+    ui_new(move p, "test", palette_dark())
+}
+
+priv fn uit_screen_row(g: terminal.Grid, y: u64) -> str {
+    let s: str = ""
+    for x in 0..g.cols { s.push(terminal.cell_text(g, x, y)) }
+    s
+}
+
+priv fn uit_all_text(g: terminal.Grid) -> str {
+    let s: str = ""
+    for y in 0..g.rows { s.push(uit_screen_row(g, y)); s.push("\n") }
+    s
+}
+
+priv fn uit_is_load(e: Effect, want: u64) -> bool {
+    match e {
+        .Load { index } => index == want,
+        _ => false,
+    }
+}
+
+priv fn uit_is_seek(e: Effect, want: f64) -> bool {
+    match e {
+        .SeekAbs { secs } => secs == want,
+        _ => false,
+    }
+}
+
+priv fn uit_is_vol(e: Effect, want: u64) -> bool {
+    match e {
+        .SetVolume { volume } => volume == want,
+        _ => false,
+    }
+}
+
+test "navigation moves, clamps and wraps the visible cursor" {
+    let u: Ui = uit_test_ui()
+    assert ui_visible(u).len() == 4
+    let _ = ui_on_event(mut u, uit_key('j'))
+    assert u.cursor == 1 && ui_selected(u) == 1
+    let _ = ui_on_event(mut u, uit_key('j'))
+    let _ = ui_on_event(mut u, uit_key('j'))
+    let _ = ui_on_event(mut u, uit_key('j'))
+    assert u.cursor == 3
+    let _ = ui_on_event(mut u, uit_key('k'))
+    assert u.cursor == 2
+    let _ = ui_on_event(mut u, uit_key('g'))
+    assert u.cursor == 0
+    let _ = ui_on_event(mut u, uit_key('G'))
+    assert u.cursor == 3
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_HOME))
+    assert u.cursor == 0
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_PAGE_DOWN))
+    assert u.cursor == 3
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_PAGE_UP))
+    assert u.cursor == 0
+}
+
+test "filter edits, applies, clears and keeps Enter from playing hidden tracks" {
+    let u: Ui = uit_test_ui()
+    let _ = ui_on_event(mut u, uit_key('/'))
+    assert u.filtering
+    for c in "two".chars() { let _ = ui_on_event(mut u, uit_key(c)) }
+    assert u.filter == "two"
+    assert ui_visible(u).len() == 1
+    assert ui_selected(u) == 1
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_ENTER))
+    assert !u.filtering && u.filter == "two"
+    assert uit_is_load(ui_on_event(mut u, uit_key(terminal.KEY_ENTER)), 1)
+    let _ = ui_on_event(mut u, uit_key('z'))
+    let _ = ui_on_event(mut u, uit_key('z'))
+    let _ = ui_on_event(mut u, uit_key('z'))
+    assert u.filter == "two"
+    let _ = ui_on_event(mut u, uit_key('/'))
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_BACKSPACE))
+    assert u.filter == "tw"
+    let _ = ui_on_event(mut u, uit_key_mod('u', terminal.MOD_CTRL))
+    assert u.filter == ""
+    assert ui_visible(u).len() == 4
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_ESCAPE))
+    assert !u.filtering && u.filter == ""
+    let _ = ui_on_event(mut u, uit_key('/'))
+    for c in "zzz".chars() { let _ = ui_on_event(mut u, uit_key(c)) }
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_ENTER))
+    assert ui_visible(u).len() == 0
+    assert ui_on_event(mut u, uit_key(terminal.KEY_ENTER)) is Effect.None
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_ESCAPE))
+    assert u.filter == ""
+    assert ui_visible(u).len() == 4
+}
+
+test "playback keys return the right effects" {
+    let u: Ui = uit_test_ui()
+    assert uit_is_load(ui_on_event(mut u, uit_key(' ')), 0)
+    assert u.p.state is .Playing
+    assert ui_on_event(mut u, uit_key(' ')) is Effect.SetPause { paused: true }
+    assert u.p.state is .Paused
+    assert ui_on_event(mut u, uit_key(' ')) is Effect.SetPause { paused: false }
+    let _ = ui_on_event(mut u, uit_key('j'))
+    assert uit_is_load(ui_on_event(mut u, uit_key(terminal.KEY_ENTER)), 1)
+    assert uit_is_load(ui_on_event(mut u, uit_key('>')), 2)
+    assert uit_is_load(ui_on_event(mut u, uit_key('.')), 3)
+    assert uit_is_load(ui_on_event(mut u, uit_key('<')), 2)
+    assert uit_is_seek(ui_on_event(mut u, uit_key(terminal.KEY_RIGHT)), 5.0)
+    assert uit_is_seek(ui_on_event(mut u, uit_key_mod(terminal.KEY_LEFT, terminal.MOD_SHIFT)), 0.0)
+    assert uit_is_seek(ui_on_event(mut u, uit_key(terminal.KEY_RIGHT)), 5.0)
+    assert uit_is_vol(ui_on_event(mut u, uit_key('+')), 85)
+    assert uit_is_vol(ui_on_event(mut u, uit_key('-')), 80)
+    assert uit_is_vol(ui_on_event(mut u, uit_key('m')), 0)
+    assert u.p.muted
+    assert uit_is_vol(ui_on_event(mut u, uit_key('\\')), 80)
+    let _ = ui_on_event(mut u, uit_key('z'))
+    assert u.p.shuffle
+    let _ = ui_on_event(mut u, uit_key('r'))
+    assert u.p.repeat is .All
+    let _ = ui_on_event(mut u, uit_key('s'))
+    assert u.p.state is .Stopped
+    assert ui_on_event(mut u, uit_key('s')) is Effect.Stop
+    assert ui_on_event(mut u, uit_key('q')) is Effect.Quit
+    assert ui_on_event(mut u, uit_key_mod('c', terminal.MOD_CTRL)) is Effect.Quit
+}
+
+test "help opens and closes without affecting playback" {
+    let u: Ui = uit_test_ui()
+    let _ = ui_on_event(mut u, uit_key('?'))
+    assert u.help
+    let g: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut g, u)
+    assert uit_screen_row(g, 1).contains("B A M P")
+    assert uit_all_text(g).contains("play / pause")
+    assert ui_on_event(mut u, uit_key(' ')) is Effect.None
+    assert !u.help && u.p.state is .Stopped
+    let gmain: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut gmain, u)
+    assert uit_screen_row(gmain, 2).contains("■ Stopped")
+    let _ = ui_on_event(mut u, uit_key('?'))
+    let _ = ui_on_event(mut u, uit_key('q'))
+    assert !u.help
+    assert ui_on_event(mut u, uit_key('q')) is Effect.Quit
+}
+
+test "the main frame shows the player, playlist, sidebar and hints" {
+    let u: Ui = uit_test_ui()
+    let g: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut g, u)
+    let all: str = uit_all_text(g)
+    assert uit_screen_row(g, 1).contains("B A M P")
+    assert uit_screen_row(g, 1).contains("[Playlist]")
+    assert uit_screen_row(g, 2).contains("♫ The Band · First Light")
+    assert uit_screen_row(g, 2).contains("■ Stopped")
+    assert uit_screen_row(g, 3).contains("Album Name · 2024 · FLAC · 44.1 kHz")
+    assert uit_screen_row(g, 3).contains("00:00 / 01:40")
+    assert uit_screen_row(g, 11).contains("●")
+    assert uit_screen_row(g, 12).contains("Playlist")
+    assert uit_screen_row(g, 12).contains("1/4")
+    assert uit_screen_row(g, 13).contains("▸")
+    assert uit_screen_row(g, 13).contains("01.")
+    assert uit_screen_row(g, 13).contains("First Light")
+    assert uit_screen_row(g, 13).contains("01:40")
+    assert all.contains("Settings") && all.contains("SRC local") && all.contains("80%")
+    assert all.contains("SHF Off") && all.contains("RPT Off")
+    assert all.contains("Up next") && all.contains("02  Two Rivers")
+    assert uit_screen_row(g, 39).contains("Space Play")
+    assert !all.contains("\x1b")
+    let _ = ui_on_event(mut u, uit_key(' '))
+    let g2: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut g2, u)
+    assert uit_screen_row(g2, 2).contains("▶ Playing")
+    assert uit_screen_row(g2, 13).contains("▸▶")
+}
+
+test "narrow windows drop the sidebar, tiny windows show a size hint, filter shows in the footer" {
+    let u: Ui = uit_test_ui()
+    ui_resize(mut u, 80, 24)
+    let g: terminal.Grid = terminal.new_grid(80, 24)
+    paint(mut g, u)
+    let all: str = uit_all_text(g)
+    assert all.contains("Playlist")
+    assert !all.contains("Settings")
+    assert uit_screen_row(g, 23).contains("Space")
+    ui_resize(mut u, 30, 8)
+    let g2: terminal.Grid = terminal.new_grid(30, 8)
+    paint(mut g2, u)
+    assert uit_screen_row(g2, 0).contains("bigger window")
+    ui_resize(mut u, 120, 40)
+    let _ = ui_on_event(mut u, uit_key('/'))
+    let _ = ui_on_event(mut u, uit_key('i'))
+    let _ = ui_on_event(mut u, uit_key('r'))
+    let g3: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut g3, u)
+    assert uit_screen_row(g3, 39).contains("/ ir")
+    assert uit_screen_row(g3, 39).contains("Enter apply")
+    let _ = ui_on_event(mut u, uit_key(terminal.KEY_ENTER))
+    let g4: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut g4, u)
+    assert uit_screen_row(g4, 39).contains("/ir")
+    assert uit_screen_row(g4, 12).contains("1/2")
+}
+
+test "hostile metadata is cleaned before it reaches the screen" {
+    let u: Ui = uit_test_ui()
+    let _ = ui_on_event(mut u, uit_key(' '))
+    player_apply_metadata(mut u.p, Tags { artist: "Evil\x1b[31mArtist", title: "Title\r\nOwned", album: "Alb\x07um", year: "20xx" }, 0)
+    let g: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut g, u)
+    let all: str = uit_all_text(g)
+    assert !all.contains("\x1b")
+    assert !all.contains("\r")
+    assert all.contains("Evil")
+    assert all.contains("Title")
+    let _ = ui_on_event(mut u, terminal.Event.Background { light: true, rgb: .None })
+    assert !u.pal.mono
+    let g2: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut g2, u)
+    assert !uit_all_text(g2).contains("\x1b")
+}

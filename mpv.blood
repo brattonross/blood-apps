@@ -1,0 +1,365 @@
+namespace bamp
+
+@derive(Copy, Eq, Show)
+pub enum MpvEventKind {
+    Other,
+    TimePos,
+    Duration,
+    Pause,
+    EofReached,
+    IdleActive,
+    Metadata,
+    AudioParams,
+    FileLoaded,
+    EndFileEof,
+    EndFileError,
+    EndFileOther,
+}
+
+pub struct MpvEvent {
+    kind: MpvEventKind = .Other,
+    num: f64 = 0.0,
+    flag: bool = false,
+    artist: str = "",
+    album: str = "",
+    title: str = "",
+    year: str = "",
+    sample_rate: u64 = 0,
+    error: str = "",
+}
+
+pub struct MpvError {
+    pub message: str,
+}
+
+pub fn json_escape(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b == '"' { out.push_str("\\\"") }
+        else if b == '\\' { out.push_str("\\\\") }
+        else if b == '\n' { out.push_str("\\n") }
+        else if b == '\r' { out.push_str("\\r") }
+        else if b == '\t' { out.push_str("\\t") }
+        else if b < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_str(hex_digit(b >> 4))
+            out.push_str(hex_digit(b & 0x0Fu8))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hex_digit(v: u8) -> str {
+    let hex: str = "0123456789abcdef"
+    let i: u64 = v.to_u64()
+    hex[i..i + 1].clone()
+}
+
+pub fn cmd_observe(id: u64, name: str) -> str {
+    "{\"command\":[\"observe_property\",${id},\"${name}\"]}\n"
+}
+
+pub fn cmd_load(path: str, play: bool) -> str {
+    let p: str = if play { "false" } else { "true" }
+    "{\"command\":[\"set_property\",\"pause\",${p}]}\n{\"command\":[\"loadfile\",\"${json_escape(path)}\",\"replace\"]}\n"
+}
+
+pub fn cmd_pause(paused: bool) -> str {
+    let p: str = if paused { "true" } else { "false" }
+    "{\"command\":[\"set_property\",\"pause\",${p}]}\n"
+}
+
+pub fn cmd_stop() -> str {
+    "{\"command\":[\"stop\"]}\n"
+}
+
+pub fn cmd_seek(secs: f64) -> str {
+    let safe: f64 = if secs > 0.0 { secs } else { 0.0 }
+    let ms: u64 = (safe * 1000.0).round().to_u64()
+    let frac: u64 = ms % 1000
+    let frac_s: str = if frac < 10 { "00${frac}" } else if frac < 100 { "0${frac}" } else { "${frac}" }
+    "{\"command\":[\"seek\",${ms / 1000}.${frac_s},\"absolute\"]}\n"
+}
+
+pub fn cmd_volume(volume: u64) -> str {
+    "{\"command\":[\"set_property\",\"volume\",${volume}]}\n"
+}
+
+pub fn cmd_quit() -> str {
+    "{\"command\":[\"quit\"]}\n"
+}
+
+pub fn parse_line(line: str) -> MpvEvent {
+    if line.trim().len() == 0 { return MpvEvent {} }
+    try {
+        parse_line_json(line)?
+    } catch {
+        std.json.Bad { .. } => MpvEvent {},
+    }
+}
+
+priv fn parse_line_json(line: str) -> MpvEvent fails { std.json.Bad } {
+    let ev: MpvEvent = MpvEvent {}
+    {
+        let c: std.json.Cursor = std.json.Cursor.new(line)
+        let event: str = (c.opt_str("event")? ?? "")
+        if event == "property-change" {
+            let name: str = (c.opt_str("name")? ?? "")
+            let data_opt: Option<std.json.Cursor> = c.get_field("data")?
+            if name == "time-pos" {
+                ev.kind = .TimePos
+                if data_opt is .Some(d) {
+                    let v: Option<f64> = try { .Some(d.as_f64()?) } catch { std.json.Bad { .. } => .None }
+                    if v is .Some(x) { ev.num = x }
+                }
+            } else if name == "duration" {
+                ev.kind = .Duration
+                if data_opt is .Some(d) {
+                    let v: Option<f64> = try { .Some(d.as_f64()?) } catch { std.json.Bad { .. } => .None }
+                    if v is .Some(x) { ev.num = x }
+                }
+            } else if name == "pause" {
+                ev.kind = .Pause
+                if data_opt is .Some(d) {
+                    let v: Option<bool> = try { .Some(d.as_bool()?) } catch { std.json.Bad { .. } => .None }
+                    if v is .Some(x) { ev.flag = x }
+                }
+            } else if name == "eof-reached" {
+                ev.kind = .EofReached
+                if data_opt is .Some(d) {
+                    let v: Option<bool> = try { .Some(d.as_bool()?) } catch { std.json.Bad { .. } => .None }
+                    if v is .Some(x) { ev.flag = x }
+                }
+            } else if name == "idle-active" {
+                ev.kind = .IdleActive
+                if data_opt is .Some(d) {
+                    let v: Option<bool> = try { .Some(d.as_bool()?) } catch { std.json.Bad { .. } => .None }
+                    if v is .Some(x) { ev.flag = x }
+                }
+            } else if name == "metadata" {
+                ev.kind = .Metadata
+                if data_opt is .Some(d) {
+                    let o: std.json.Cursor = d
+                    loop {
+                        match o.next_field()? {
+                            .Some(f) => {
+                                let v: Option<str> = try { .Some(f.value.as_str()?) } catch { std.json.Bad { .. } => .None }
+                                if v is .Some(s) {
+                                    if ascii_eq_ci(f.key_raw, "artist") {
+                                        ev.artist = s.clone()
+                                    } else if ascii_eq_ci(f.key_raw, "album_artist") || ascii_eq_ci(f.key_raw, "albumartist") {
+                                        if ev.artist.len() == 0 { ev.artist = s.clone() }
+                                    } else if ascii_eq_ci(f.key_raw, "title") {
+                                        ev.title = s.clone()
+                                    } else if ascii_eq_ci(f.key_raw, "album") {
+                                        ev.album = s.clone()
+                                    } else if ascii_eq_ci(f.key_raw, "date") || ascii_eq_ci(f.key_raw, "year") {
+                                        ev.year = s.clone()
+                                    }
+                                }
+                            },
+                            .None => break,
+                        }
+                    }
+                }
+            } else if name == "audio-params" {
+                ev.kind = .AudioParams
+                if data_opt is .Some(d) {
+                    let sr: Option<u64> = try { .Some(d.u64_or("samplerate", 0u64)?) } catch { std.json.Bad { .. } => .None }
+                    if sr is .Some(x) { ev.sample_rate = x }
+                }
+            }
+        } else if event == "end-file" {
+            let reason: str = (c.opt_str("reason")? ?? "")
+            if reason == "eof" {
+                ev.kind = .EndFileEof
+            } else if reason == "error" {
+                ev.kind = .EndFileError
+                ev.error = (c.opt_str("error")? ?? "").clone()
+            } else {
+                ev.kind = .EndFileOther
+            }
+        } else if event == "file-loaded" {
+            ev.kind = .FileLoaded
+        }
+    }
+    ev
+}
+
+priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn close_fd_quiet(move fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    try { std.os.close(move fd)?; true } catch { std.os.Errno { .. } => false }
+}
+
+priv fn write_fd_quiet(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.os.Libc } {
+    try { std.os.write_all(fd, bytes)?; true } catch { std.os.Errno { .. } => false }
+}
+
+pub struct Mpv {
+    fd: std.os.Fd,
+    child: std.sys.IoChild,
+    sock: str,
+    pending: str = "",
+    alive: bool = true,
+}
+
+pub fn mpv_open(volume: u64) -> Mpv needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } fails { MpvError } {
+    let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let base: str = if runtime.len() > 0 { runtime } else { "/tmp" }
+    let sock: str = "${base}/bamp-${std.os.current_pid()}.sock"
+    let sb: [u8] = sock
+    if sb.len >= 100u64 {
+        fail MpvError { message: "runtime socket path is too long" }
+    }
+    let _ = remove_quiet(sock)
+    let cmd: std.sys.Command = std.sys.command("mpv")
+    std.sys.arg(mut cmd, "--no-config")
+    std.sys.arg(mut cmd, "--idle=yes")
+    std.sys.arg(mut cmd, "--no-video")
+    std.sys.arg(mut cmd, "--no-terminal")
+    std.sys.arg(mut cmd, "--really-quiet")
+    std.sys.arg(mut cmd, "--force-window=no")
+    std.sys.arg(mut cmd, "--input-ipc-server=${sock}")
+    std.sys.arg(mut cmd, "--volume=${volume}")
+    let child: std.sys.IoChild = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: std.sys.StdinMode.Null,
+            stdout: std.sys.Stream.Null,
+            stderr: std.sys.Stream.Null,
+            own_group: true,
+            reset_sigpipe: true,
+        })?
+    } catch {
+        std.sys.IoError { kind, .. } => fail MpvError { message: "could not start mpv: $kind (is mpv installed?)" },
+    }
+    let fd_opt: Option<std.os.Fd> = loop (tries: u64 = 0) {
+        let res: Result<std.os.Fd, std.os.Errno> = try { std.os.unix_connect(sock)? }
+        match res {
+            .Ok(f) => break .Some(f),
+            .Err(_) => {
+                if tries >= 200 { break .None }
+                std.sys.Clock.sleep(std.time.nanos(10_000_000u64))
+                continue(tries + 1)
+            },
+        }
+    }
+    let fd: std.os.Fd = match fd_opt {
+        .Some(f) => f,
+        .None => {
+            std.sys.IoChild.abort(move child)
+            let _ = remove_quiet(sock)
+            fail MpvError { message: "mpv did not open its control socket" }
+        },
+    }
+    let raw: i32 = std.os.BorrowedFd.raw_fd(fd.borrow())
+    try { std.os.fcntl_nonblocking(raw, true)? } catch {
+        std.os.Errno { .. } => {
+            let _ = close_fd_quiet(move fd)
+            std.sys.IoChild.abort(move child)
+            let _ = remove_quiet(sock)
+            fail MpvError { message: "could not configure the mpv socket" }
+        },
+    }
+    let m: Mpv = Mpv { fd, child, sock }
+    return m
+}
+
+pub fn mpv_send(mut m: Mpv, text: str) needs { std.os.Libc } {
+    if !m.alive { return }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
+    b.push_str(text)
+    try {
+        std.os.write_all(m.fd, b.view_of())?
+    } catch {
+        std.os.Errno { .. } => { m.alive = false },
+    }
+}
+
+pub fn mpv_setup(mut m: Mpv) needs { std.os.Libc } {
+    mpv_send(mut m, cmd_observe(1u64, "time-pos"))
+    mpv_send(mut m, cmd_observe(2u64, "duration"))
+    mpv_send(mut m, cmd_observe(3u64, "pause"))
+    mpv_send(mut m, cmd_observe(4u64, "eof-reached"))
+    mpv_send(mut m, cmd_observe(5u64, "idle-active"))
+    mpv_send(mut m, cmd_observe(6u64, "metadata"))
+    mpv_send(mut m, cmd_observe(7u64, "audio-params"))
+}
+
+pub fn mpv_load(mut m: Mpv, path: str) needs { std.os.Libc } {
+    mpv_send(mut m, cmd_load(path, true))
+}
+
+pub fn mpv_load_paused(mut m: Mpv, path: str) needs { std.os.Libc } {
+    mpv_send(mut m, cmd_load(path, false))
+}
+
+pub fn mpv_set_paused(mut m: Mpv, paused: bool) needs { std.os.Libc } {
+    mpv_send(mut m, cmd_pause(paused))
+}
+
+pub fn mpv_stop(mut m: Mpv) needs { std.os.Libc } {
+    mpv_send(mut m, cmd_stop())
+}
+
+pub fn mpv_seek(mut m: Mpv, secs: f64) needs { std.os.Libc } {
+    mpv_send(mut m, cmd_seek(secs))
+}
+
+pub fn mpv_set_volume(mut m: Mpv, volume: u64) needs { std.os.Libc } {
+    mpv_send(mut m, cmd_volume(volume))
+}
+
+pub fn mpv_poll(mut m: Mpv, mut out: Vec<MpvEvent>) needs { std.os.Libc } {
+    if !m.alive { return }
+    let buf: [u8; 4096] = [0u8; 4096]
+    loop {
+        let n: u64 = try {
+            m.fd.read(mut buf)?
+        } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN { m.alive = false }
+                break
+            },
+        }
+        if n == 0 {
+            m.alive = false
+            break
+        }
+        let joined: str = m.pending.clone()
+        joined.push(std.text.from_utf8_lossy(buf[0..n]))
+        m.pending = joined
+        loop {
+            let nl: u64 = std.bytes.find_byte(m.pending, 0, m.pending.len(), '\n')
+            if nl >= m.pending.len() { break }
+            let line: str = m.pending[0..nl].clone()
+            let rest_start: u64 = if nl + 1 <= m.pending.len() { nl + 1 } else { m.pending.len() }
+            m.pending = m.pending[rest_start..m.pending.len()].clone()
+            out.push(parse_line(line))
+        }
+    }
+}
+
+pub fn mpv_close(move m: Mpv) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let Mpv { fd, child, sock, pending: _, alive } = move m
+    if alive {
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32)
+        b.push_str(cmd_quit())
+        let _ = write_fd_quiet(fd, b.view_of())
+    }
+    let _ = close_fd_quiet(move fd)
+    let ch: std.sys.IoChild = move child
+    let exited: Option<std.sys.Exit> = try {
+        std.sys.IoChild.wait_within(mut ch, 300_000_000u64)?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let _ = exited
+    std.sys.IoChild.abort(move ch)
+    let _ = remove_quiet(sock)
+}

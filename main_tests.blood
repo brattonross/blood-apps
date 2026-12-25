@@ -1,0 +1,76 @@
+namespace bamp
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+test "parse_options defaults to the current directory, volume 80 and no shuffle" {
+    let o: Options = parse_options([])
+    assert o.paths.len() == 0
+    assert !o.auto_play && !o.shuffle && !o.list && !o.help && !o.version
+    assert o.repeat is .Off
+    assert o.volume == 80
+    assert o.error is .None
+}
+
+test "parse_options reads flags before and after paths" {
+    let w: Vec<str> = words(["--auto-play", "Dream Theater", "--shuffle", "--repeat", "all", "--volume=65", "Folder Two", "-a", "--no-shuffle"])
+    let o: Options = parse_options(w.view_of())
+    assert o.error is .None
+    assert o.auto_play && !o.shuffle
+    assert o.repeat is .All
+    assert o.volume == 65
+    assert o.paths.len() == 2 && o.paths[0] == "Dream Theater" && o.paths[1] == "Folder Two"
+    let o2: Options = parse_options(words(["--repeat=one", "--volume", "0", "--list"]).view_of())
+    assert o2.error is .None && o2.repeat is .One && o2.volume == 0 && o2.list
+    let o3: Options = parse_options(words(["--repeat=off", "--volume=100", "-v", "-h"]).view_of())
+    assert o3.error is .None && o3.repeat is .Off && o3.volume == 100 && o3.version && o3.help
+}
+
+test "parse_options rejects bad flags and keeps paths after --" {
+    let e1: Options = parse_options(words(["--bogus"]).view_of())
+    assert e1.error is .Some(_)
+    let e2: Options = parse_options(words(["--repeat"]).view_of())
+    assert e2.error is .Some(_)
+    let e3: Options = parse_options(words(["--repeat", "sometimes"]).view_of())
+    assert e3.error is .Some(_)
+    let e4: Options = parse_options(words(["--volume", "101"]).view_of())
+    assert e4.error is .Some(_)
+    let e5: Options = parse_options(words(["--volume=abc"]).view_of())
+    assert e5.error is .Some(_)
+    let ok: Options = parse_options(words(["--", "-weird name.flac", "--not-a-flag"]).view_of())
+    assert ok.error is .None
+    assert ok.paths.len() == 2 && ok.paths[0] == "-weird name.flac" && ok.paths[1] == "--not-a-flag"
+}
+
+test "source_label names a folder, the current directory or the number of locations" {
+    assert source_label([]) == "cwd"
+    assert source_label(["/mnt/nvme/music/Dream Theater/"]) == "Dream Theater"
+    assert source_label(["."]) == "cwd"
+    assert source_label(["/"]) == "cwd"
+    assert source_label(["/a/b", "/c/d"]) == "2 locations"
+}
+
+test "version and help mention the main keys and mpv" {
+    assert VERSION == "bamp 0.1.0"
+    assert HELP.contains("--auto-play")
+    assert HELP.contains("Space play/pause")
+    assert HELP.contains("mpv")
+}
+
+test "run_list prints the scanned tracks in natural order" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bamp-list")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.write_atomic(join_path(root, "02. Second.flac"), "x")?
+        std.sys.Fs.write_atomic(join_path(root, "01. First.flac"), "x")?
+        std.sys.Fs.write_atomic(join_path(root, "cover.jpg"), "x")?
+        let code: u8 = run_list(parse_options(words(["--list", root.clone()]).view_of()))
+        assert code == 0
+        let out: str = std.sys.Stdio.Capture.stdout_text()?
+        assert out == "01. First\n02. Second\n"
+    }
+}

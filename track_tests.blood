@@ -1,0 +1,193 @@
+namespace bamp
+
+priv fn push_le32(mut b: std.bytes.Bytes, v: u64) {
+    b.push_byte((v & 0xFF).to_u8())
+    b.push_byte(((v >> 8) & 0xFF).to_u8())
+    b.push_byte(((v >> 16) & 0xFF).to_u8())
+    b.push_byte(((v >> 24) & 0xFF).to_u8())
+}
+
+priv fn push_be32(mut b: std.bytes.Bytes, v: u64) {
+    b.push_byte(((v >> 24) & 0xFF).to_u8())
+    b.push_byte(((v >> 16) & 0xFF).to_u8())
+    b.push_byte(((v >> 8) & 0xFF).to_u8())
+    b.push_byte((v & 0xFF).to_u8())
+}
+
+priv fn push_comment(mut b: std.bytes.Bytes, comment: str) {
+    push_le32(mut b, comment.len())
+    b.push_str(comment)
+}
+
+priv fn id3_frame(id: str, text: str) -> std.bytes.Bytes {
+    let f: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48)
+    f.push_str(id)
+    push_be32(mut f, text.len() + 1)
+    f.push_byte(0u8)
+    f.push_byte(0u8)
+    f.push_byte(3u8)
+    f.push_str(text)
+    f
+}
+
+priv fn flac_bytes() -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256)
+    b.push_str("fLaC")
+    b.push_byte(0x00u8)
+    b.push_byte(0x00u8)
+    b.push_byte(0x00u8)
+    b.push_byte(34u8)
+    let si: [u8; 34] = [0u8; 34]
+    si[10] = 0x0Au8
+    si[11] = 0xC4u8
+    si[12] = 0x43u8
+    si[13] = 0xF0u8
+    si[15] = 0x86u8
+    si[16] = 0x9Au8
+    si[17] = 0x20u8
+    b.push_bytes(si)
+    let vc: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128)
+    push_le32(mut vc, 4)
+    vc.push_str("test")
+    push_le32(mut vc, 5)
+    push_comment(mut vc, "ARTIST=Test Artist")
+    push_comment(mut vc, "TITLE=Test Song")
+    push_comment(mut vc, "ALBUM=Test Album")
+    push_comment(mut vc, "DATE=2024-01-02")
+    push_comment(mut vc, "TRACKNUMBER=7")
+    b.push_byte(0x84u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(vc.len().to_u8())
+    b.push_bytes(vc.view_of())
+    b
+}
+
+test "natural_cmp is case-insensitive and orders digit runs by value" {
+    assert natural_cmp("Track 2.mp3", "Track 10.mp3") == .Less
+    assert natural_cmp("track 10.mp3", "Track 2.mp3") == .Greater
+    assert natural_cmp("02. a.flac", "02. B.flac") == .Less
+    assert natural_cmp("1", "01") == .Equal
+    assert natural_cmp("abc", "abcd") == .Less
+    assert natural_cmp("same", "SAME") == .Equal
+}
+
+test "path and filename helpers parse track titles and formats" {
+    assert is_audio("/music/a.FLAC")
+    assert is_audio("song.opus")
+    assert !is_audio("cover.jpg")
+    assert !is_audio("noext")
+    assert basename("/a/b/c.mp3") == "c.mp3"
+    assert basename("c.mp3") == "c.mp3"
+    assert stem("/a/b/c.mp3") == "c"
+    assert ext_of("/a/B.FLAC") == "flac"
+    assert ext_of("/a/.hidden") == ""
+    assert title_from_filename("/a/01. The Bane of Ashihama.flac") == "The Bane of Ashihama"
+    assert title_from_filename("/a/7 - Song Name.mp3") == "Song Name"
+    assert title_from_filename("/a/Plain.flac") == "Plain"
+    assert number_from_filename("/a/01. Foo.flac") == 1
+    assert number_from_filename("/a/12.Foo.flac") == 12
+    assert number_from_filename("/a/1200.flac") == 1200
+    assert number_from_filename("/a/1234567.flac") == 0
+    assert number_from_filename("/a/Song.flac") == 0
+    assert format_from_path("/a/x.flac") == "FLAC"
+    assert format_from_path("/a/x.Mp3") == "MP3"
+    assert join_path("/a", "b") == "/a/b"
+    assert join_path("/a/", "b") == "/a/b"
+}
+
+test "time and rate formatting" {
+    assert format_time(0) == "00:00"
+    assert format_time(342) == "05:42"
+    assert format_time(59) == "00:59"
+    assert format_time(3600) == "1:00:00"
+    assert format_time(3723) == "1:02:03"
+    assert time_of_seconds(0.0) == "00:00"
+    assert time_of_seconds(-3.0) == "00:00"
+    assert time_of_seconds(342.9) == "05:42"
+    assert khz_text(44100) == "44.1 kHz"
+    assert khz_text(48000) == "48 kHz"
+    assert khz_text(96000) == "96 kHz"
+    assert khz_text(0) == ""
+}
+
+test "clean_text strips terminal hazards" {
+    assert clean_text("plain title") == "plain title"
+    assert clean_text("a\x1b[31mb") == "a [31mb"
+    let nl: str = clean_text("line\nbreak")
+    assert nl == "line break"
+    assert clean_text("tab\there") == "tab here"
+}
+
+test "FLAC streaminfo and Vorbis comments fill a track" {
+    let b: std.bytes.Bytes = flac_bytes()
+    let t: Track = Track {
+        path: "/music/07. whatever.flac",
+        title: "",
+        artist: "",
+        album: "",
+        year: "",
+        format: "FLAC",
+    }
+    parse_header(b.view_of(), mut t)
+    assert t.sample_rate == 44100
+    assert t.duration > 199.9 && t.duration < 200.1
+    assert t.artist == "Test Artist"
+    assert t.title == "Test Song"
+    assert t.album == "Test Album"
+    assert t.year == "2024"
+    assert t.number == 7
+}
+
+test "ID3v2.3 text frames fill a track" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128)
+    b.push_str("ID3")
+    b.push_byte(3u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(100u8)
+    b.push_bytes(id3_frame("TIT2", "Frame Title").view_of())
+    b.push_bytes(id3_frame("TPE1", "Frame Artist").view_of())
+    b.push_bytes(id3_frame("TALB", "Frame Album").view_of())
+    b.push_bytes(id3_frame("TYER", "1999").view_of())
+    let t: Track = Track {
+        path: "/music/x.mp3",
+        title: "fallback",
+        artist: "",
+        album: "",
+        year: "",
+        format: "MP3",
+    }
+    parse_header(b.view_of(), mut t)
+    assert t.title == "Frame Title"
+    assert t.artist == "Frame Artist"
+    assert t.album == "Frame Album"
+    assert t.year == "1999"
+}
+
+test "scan_paths walks directories in natural order and reports bad paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bamp-scan")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(join_path(root, "Disc 1"))?
+        std.sys.Fs.write_atomic(join_path(root, "Track 10.flac"), "not really flac")?
+        std.sys.Fs.write_atomic(join_path(root, "Track 2.mp3"), "not really mp3")?
+        std.sys.Fs.write_atomic(join_path(root, "notes.txt"), "ignore me")?
+        std.sys.Fs.write_atomic(join_path(root, ".hidden.mp3"), "hidden")?
+        std.sys.Fs.write_atomic(join_path(root, "Disc 1/01. Song.flac"), "x")?
+        let res: ScanResult = scan_paths([root.clone()])
+        assert res.errors.len() == 0
+        assert res.tracks.len() == 3
+        assert basename(res.tracks[0].path) == "01. Song.flac"
+        assert basename(res.tracks[1].path) == "Track 2.mp3"
+        assert basename(res.tracks[2].path) == "Track 10.flac"
+        assert res.tracks[0].title == "Song"
+        let res2: ScanResult = scan_paths([join_path(root, "notes.txt"), join_path(root, "missing.flac")])
+        assert res2.tracks.len() == 0
+        assert res2.errors.len() == 2
+    }
+}
