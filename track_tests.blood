@@ -168,6 +168,29 @@ test "ID3v2.3 text frames fill a track" {
     assert t.year == "1999"
 }
 
+test "ID3v2.3 TRCK frame fills the track number" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128)
+    b.push_str("ID3")
+    b.push_byte(3u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    b.push_byte(100u8)
+    b.push_bytes(id3_frame("TRCK", "3/12").view_of())
+    let t: Track = Track {
+        path: "/music/x.mp3",
+        title: "x",
+        artist: "",
+        album: "",
+        year: "",
+        format: "MP3",
+    }
+    parse_header(b.view_of(), mut t)
+    assert t.number == 3u64
+}
+
 test "scan_paths walks directories in natural order and reports bad paths" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bamp-scan")?

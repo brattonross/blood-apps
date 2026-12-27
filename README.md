@@ -3,7 +3,8 @@
 A small, retro terminal music player for local files, written in Blood. It is
 modelled on [cliamp](https://github.com/bjarneo/cliamp)'s player screen, without
 the streaming services, radio or plugin machinery: point it at folders or
-audio files and it plays them through `mpv`.
+audio files and plays them natively through ALSA, streaming FLAC frames from
+disk with the bundled flac package.
 
 ```sh
 blood build -o bamp
@@ -16,8 +17,8 @@ blood build -o bamp
 ## Requirements
 
 - [Blood](https://github.com/anomalyco/blood) with Clang 16+ to build
-- `mpv` on `PATH` for audio playback (`libmpv` is not linked; bamp drives the
-  `mpv` binary over its JSON IPC socket with `--no-config`)
+- `libasound` (ALSA) at build and run time; set `BAMP_ALSA_DEVICE` to pick a
+  non-default PCM device (for example `null` for a silent smoke test)
 
 ## Options
 
@@ -48,7 +49,7 @@ blood build -o bamp
 | `r` | cycle repeat: off → all → one |
 | `/` | filter the playlist (`Enter` applies, `Esc` clears) |
 | `?` | help overlay |
-| `q` or `Ctrl+C` | quit and stop `mpv` |
+| `q` or `Ctrl+C` | quit and stop playback |
 
 ## What it does
 
@@ -64,9 +65,11 @@ blood build -o bamp
 - Shows a cliamp-style now-playing header with album/format/time, an animated
   bar visualizer, a progress bar, a scrollable playlist with filter, and a
   sidebar with source, volume, shuffle, repeat and the upcoming queue.
-- Controls one persistent `mpv` process over a Unix socket in
-  `$XDG_RUNTIME_DIR` (or `/tmp`): `loadfile`, pause/resume, stop, seek, volume,
-  and observed `time-pos` / `duration` / metadata / end-of-file events.
+- Streams FLAC frames from disk through an incremental decoder and feeds a
+  non-blocking ALSA PCM sink from the UI loop; only the current metadata, read
+  window and decoded frame stay in memory, not the whole file or PCM buffer.
+  Pause, seek (by rewinding and discarding until the target frame), stop and
+  volume are applied in-process without a subprocess or IPC socket.
 - When a track ends it advances according to shuffle and repeat. With repeat
   off it stops after the last track.
 - Cleans terminal hazards out of tag text before drawing it.
@@ -76,7 +79,10 @@ blood build -o bamp
 - `track.blood` — scanning, natural sort, FLAC/OGG/ID3 tag and duration parsing
 - `player.blood` — pure playback state machine (queue order, shuffle, repeat,
   seek, volume, metadata updates) returning `Effect` values
-- `mpv.blood` — mpv process lifecycle, JSON IPC commands and event parsing
+- `engine.blood` — whole-buffer FLAC helpers, gain and WAV utilities
+- `flac/` — bundled `pkg/flac` plus `filedecoder.blood` incremental streaming API
+- `alsa.blood` / `alsa_shim.c` — ALSA PCM output (16/24-bit, non-blocking)
+- `native.blood` — in-process player state, frame pump and event queue
 - `ui.blood` — key handling, palettes, and painting into a `terminal.Grid`
 - `main.blood` — CLI parsing, the `pkg/tui` + `terminal` event loop, wiring
 - `*_tests.blood` — headless tests for all of the above

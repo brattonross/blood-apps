@@ -26,7 +26,7 @@ keys:
   r repeat (off/all/one)  / filter playlist        ? help
   q or Ctrl+C quit
 
-bamp plays audio through mpv, which must be on PATH.
+bamp plays audio natively through ALSA and pkg/flac.
 "
 
 pub struct Options {
@@ -173,16 +173,16 @@ pub fn run_list(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if res.tracks.len() == 0 && res.errors.len() > 0 { 1 } else { 0 }
 }
 
-pub fn apply_effect(mut m: Mpv, u: Ui, e: Effect) needs { std.os.Libc } {
+pub fn apply_effect(mut m: Native, u: Ui, e: Effect) needs { std.sys.Fs, AlsaShim } {
     match e {
         .None => (),
         .Load { index } => {
-            if index < u.p.tracks.len() { mpv_load(mut m, u.p.tracks[index].path) }
+            if index < u.p.tracks.len() { native_load(mut m, u.p.tracks[index].path) }
         },
-        .SetPause { paused } => mpv_set_paused(mut m, paused),
-        .Stop => mpv_stop(mut m),
-        .SeekAbs { secs } => mpv_seek(mut m, secs),
-        .SetVolume { volume } => mpv_set_volume(mut m, volume),
+        .SetPause { paused } => native_set_paused(mut m, paused),
+        .Stop => native_stop(mut m),
+        .SeekAbs { secs } => native_seek(mut m, secs),
+        .SetVolume { volume } => native_set_volume(mut m, volume),
         .Quit => (),
     }
 }
@@ -202,7 +202,7 @@ priv fn render_ui(mut rt: tui.Runtime<u8>, u: Ui, now_ns: u64) -> u64 {
     })
 }
 
-priv fn handle_mpv_events(mut mpv: Mpv, mut ui: Ui, mpv_events: [MpvEvent], mut mpv_warned: bool) -> bool needs { std.os.Libc } {
+priv fn handle_mpv_events(mut native: Native, mut ui: Ui, mpv_events: [MpvEvent], mut mpv_warned: bool) -> bool needs { std.sys.Fs, AlsaShim } {
     let dirty: bool = mpv_events.len() > 0
     for i in 0..mpv_events.len() {
         let me: MpvEvent = mpv_events[i]
@@ -214,19 +214,19 @@ priv fn handle_mpv_events(mut mpv: Mpv, mut ui: Ui, mpv_events: [MpvEvent], mut 
             .AudioParams => player_apply_metadata(mut ui.p, Tags {}, me.sample_rate),
             .EndFileEof => {
                 let e: Effect = player_track_end(mut ui.p)
-                apply_effect(mut mpv, ui, e)
+                apply_effect(mut native, ui, e)
             },
             .EndFileError => {
                 let detail: str = if me.error.len() > 0 { ": ${me.error}" } else { "" }
-                ui_say(mut ui, "mpv could not play this track${detail}", true)
+                ui_say(mut ui, "could not play this track${detail}", true)
                 let e: Effect = player_stop(mut ui.p)
-                apply_effect(mut mpv, ui, e)
+                apply_effect(mut native, ui, e)
             },
             _ => (),
         }
     }
-    if !mpv.alive && !mpv_warned {
-        ui_say(mut ui, "mpv exited unexpectedly", true)
+    if !native.alive && !mpv_warned {
+        ui_say(mut ui, "playback stopped unexpectedly", true)
         mpv_warned = true
         return true
     }
@@ -234,7 +234,7 @@ priv fn handle_mpv_events(mut mpv: Mpv, mut ui: Ui, mpv_events: [MpvEvent], mut 
 }
 
 priv fn run_tui(mut u: Ui, o: Options) -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, AlsaShim } {
     let cfg: tui.RunConfig = tui_config()
     let host: terminal.Host = tui.open_host(cfg)
     if !host.is_tty() {
@@ -248,20 +248,8 @@ priv fn run_tui(mut u: Ui, o: Options) -> u8
     rt.note_host_size(ws)
     ui_resize(mut u, rt.cols.to_u64(), rt.rows.to_u64())
 
-    let mpv: Mpv = try {
-        mpv_open(o.volume)?
-    } catch {
-        MpvError { message } => {
-            let _ = terminal.Host.close(move host)
-            std.sys.Stdio.eprintln("bamp: ${message}")
-            return 1
-        },
-    }
-    mpv_setup(mut mpv)
-    if o.auto_play && u.p.tracks.len() > 0 {
-        let e: Effect = player_start(mut u.p, u.p.current)
-        apply_effect(mut mpv, u, e)
-    }
+    let native: Native = native_open(o.volume)
+    let started: bool = false
 
     let buf: [u8; 256] = [0u8; 256]
     let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(32)
@@ -277,13 +265,22 @@ priv fn run_tui(mut u: Ui, o: Options) -> u8
             if !host.apply(mut rt.modes) { break }
         }
         mpv_events.clear()
-        mpv_poll(mut mpv, mut mpv_events)
-        let dirty_now: bool = handle_mpv_events(mut mpv, mut u, mpv_events.view_of(), mut mpv_warned)
+        native_poll(mut native, mut mpv_events)
+        let dirty_now: bool = handle_mpv_events(mut native, mut u, mpv_events.view_of(), mut mpv_warned)
         if dirty_now { dirty = true }
         if dirty {
             let _ = render_ui(mut rt, u, host.now())
             if !rt.flush(mut host) { break }
             dirty = false
+            if !started {
+                started = true
+                if o.auto_play && u.p.tracks.len() > 0 {
+                    let e: Effect = player_start(mut u.p, u.p.current)
+                    apply_effect(mut native, u, e)
+                    dirty = true
+                }
+            }
+            if dirty { continue }
         }
         let now: u64 = host.now()
         if now >= next_tick {
@@ -299,7 +296,10 @@ priv fn run_tui(mut u: Ui, o: Options) -> u8
             if dirty { continue }
         }
         let kd: u64 = rt.keys.deadline
+        let now_wait: u64 = host.now()
+        let pump_at: u64 = std.u64.saturating_add(now_wait, 20_000_000u64)
         let wait: u64 = if kd != 0 && kd < next_tick { kd } else { next_tick }
+        if pump_at < wait { wait = pump_at }
         host.sync_input_deadline(kd)
         let got: i64 = host.read(wait, mut buf)
         if got < 0 { break }
@@ -323,7 +323,7 @@ priv fn run_tui(mut u: Ui, o: Options) -> u8
                     break
                 }
                 if !(e is .None) {
-                    apply_effect(mut mpv, u, e)
+                    apply_effect(mut native, u, e)
                     dirty = true
                 } else if ev is terminal.Event.Key { .. } || ev is terminal.Event.Background { .. } {
                     dirty = true
@@ -331,12 +331,12 @@ priv fn run_tui(mut u: Ui, o: Options) -> u8
             }
         }
     }
-    mpv_close(move mpv)
+    native_close(mut native)
     terminal.Host.close(move host).to_u8()
 }
 
 pub fn exec_words(words: Vec<str>) -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, AlsaShim } {
     let o: Options = parse_options(words.view_of())
     if o.error is .Some(msg) {
         std.sys.Stdio.eprintln("bamp: ${msg}")
@@ -375,8 +375,8 @@ pub fn exec_words(words: Vec<str>) -> u8
 
 pub fn main() -> u8 {
     provide {
-        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemEnv,
-        terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemEnv,
+        terminal.HostSys, std.os.Libc, std.os.ExitCleanup, AlsaShim,
     } {
         std.sys.Process.ignore_sigpipe()
         let words: Vec<str> = std.os.args()

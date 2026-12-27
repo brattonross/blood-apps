@@ -53,11 +53,11 @@ test "source_label names a folder, the current directory or the number of locati
     assert source_label(["/a/b", "/c/d"]) == "2 locations"
 }
 
-test "version and help mention the main keys and mpv" {
+test "version and help mention the main keys and ALSA" {
     assert VERSION == "bamp 0.1.0"
     assert HELP.contains("--auto-play")
     assert HELP.contains("Space play/pause")
-    assert HELP.contains("mpv")
+    assert HELP.contains("ALSA")
 }
 
 test "run_list prints the scanned tracks in natural order" {

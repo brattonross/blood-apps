@@ -224,6 +224,17 @@ priv fn parse_year(text: str) -> str {
     }
 }
 
+priv fn parse_track_number(text: str) -> Option<u64> {
+    let trimmed: str = text.trim()
+    let slash: Option<u64> = try { .Some(trimmed.find("/")?) } catch { std.NotFound { .. } => .None }
+    let raw: str = match slash { .Some(pos) => trimmed[0..pos].trim().clone(), .None => trimmed.clone() }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed
+}
+
 priv fn apply_tag(mut t: Track, key: [u8], value: str) {
     let v: str = clean_text(value.trim())
     if v.len() == 0 { return }
@@ -238,10 +249,7 @@ priv fn apply_tag(mut t: Track, key: [u8], value: str) {
     } else if ascii_eq_ci(key, "date") || ascii_eq_ci(key, "year") {
         t.year = parse_year(v)
     } else if ascii_eq_ci(key, "tracknumber") || ascii_eq_ci(key, "track") {
-        let num: Option<u64> = try { .Some(std.text.parse_u64(v)?) } catch {
-            std.Malformed { .. } => .None,
-            std.Overflow { .. } => .None,
-        }
+        let num: Option<u64> = parse_track_number(v)
         if num is .Some(n) && n > 0 { t.number = n }
     }
 }
@@ -381,6 +389,10 @@ priv fn parse_id3(d: [u8], mut t: Track) {
         else if ascii_eq_ci(id, "TPE1") { t.artist = decode_id3_text(payload) }
         else if ascii_eq_ci(id, "TALB") { t.album = decode_id3_text(payload) }
         else if ascii_eq_ci(id, "TDRC") || ascii_eq_ci(id, "TYER") { t.year = parse_year(decode_id3_text(payload)) }
+        else if ascii_eq_ci(id, "TRCK") {
+            let num: Option<u64> = parse_track_number(decode_id3_text(payload))
+            if num is .Some(n) && n > 0 { t.number = n }
+        }
         pos += 10 + size
     }
 }
