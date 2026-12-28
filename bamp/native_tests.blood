@@ -1,0 +1,142 @@
+namespace bamp
+
+priv fn tiny_flac() -> Vec<u8> {
+    let format: flac.Format = flac.Format { sample_rate: 44100u32, channels: 2u8, bits_per_sample: 16u8 }
+    let pcm: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..64u64 {
+        let v: i16 = ((i * 17u64) % 401u64).to_i16() - 200i16
+        pcm.push_u16_le(v.to_u16())
+        pcm.push_u16_le((0i16 - v).to_u16())
+    }
+    let bytes: Vec<u8> = pcm.into_vec()
+    flac.encode(format, bytes.view_of()) ?? []
+}
+
+test "native loads a FLAC and emits duration, audio and end events on null" {
+    provide { std.sys.MemFs, AlsaShim } {
+        std.sys.Fs.write("/song.flac", tiny_flac())?
+        let n: Native = Native { device: "null", volume: 80u64 }
+        native_load(mut n, "/song.flac")
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        let kinds: Vec<MpvEventKind> = []
+        for e in events { kinds.push(e.kind) }
+        assert kinds.contains(.Duration) && kinds.contains(.AudioParams) && kinds.contains(.EndFileEof)
+        assert n.ended
+        native_close(mut n)
+    }
+}
+
+test "native load clears stale pending events and drains in order" {
+    provide { std.sys.MemFs, AlsaShim } {
+        let format: flac.Format = flac.Format { sample_rate: 44100u32, channels: 2u8, bits_per_sample: 16u8 }
+        let pcm: std.bytes.Bytes = std.bytes.Bytes.zeroed(4u64 * 64u64)
+        let stream: Vec<u8> = flac.encode(format, pcm.view_of())?
+        std.sys.write_text("/bad.flac", "not flac")?
+        std.sys.Fs.write("/good.flac", stream)?
+        let n: Native = Native { device: "null", volume: 100u64 }
+        native_load(mut n, "/bad.flac")
+        native_load(mut n, "/good.flac")
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        let kinds: Vec<MpvEventKind> = []
+        for e in events { kinds.push(e.kind) }
+        assert !kinds.contains(.EndFileError)
+        assert kinds.len() >= 2u64 && kinds[0] is .Duration && kinds[1] is .AudioParams
+        native_close(mut n)
+    }
+}
+
+test "native stop clears stale pending events" {
+    provide { std.sys.MemFs, AlsaShim } {
+        std.sys.write_text("/bad.flac", "not flac")?
+        let n: Native = Native { device: "null", volume: 100u64 }
+        native_load(mut n, "/bad.flac")
+        native_stop(mut n)
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        assert events.len() == 0u64
+        native_close(mut n)
+    }
+}
+
+test "native reports an error event for a bad file" {
+    provide { std.sys.MemFs, AlsaShim } {
+        std.sys.write_text("/bad.flac", "not flac")?
+        let n: Native = Native { device: "null", volume: 80u64 }
+        native_load(mut n, "/bad.flac")
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        assert events.len() == 1u64 && events[0].kind is .EndFileError
+        native_close(mut n)
+    }
+}
+
+test "native volume and seek update state without touching an unopened sink" {
+    provide { std.sys.MemFs, AlsaShim } {
+        let n: Native = Native { device: "null", volume: 80u64 }
+        native_set_volume(mut n, 42u64)
+        assert n.volume == 42u64
+        native_set_paused(mut n, true)
+        assert n.paused
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        assert events.len() == 0u64
+        native_close(mut n)
+    }
+}
+
+priv fn stereo_flac(frames: u64) -> Vec<u8> {
+    let format: flac.Format = flac.Format { sample_rate: 44100u32, channels: 2u8, bits_per_sample: 16u8 }
+    let pcm: std.bytes.Bytes = std.bytes.Bytes.with_capacity(frames * 4u64)
+    let i: u64 = 0u64
+    while i < frames {
+        let v: i16 = ((i * 31u64 + 7u64) % 4001u64).to_i16() - 2000i16
+        let w: i16 = ((i * 17u64 + 3u64) % 3001u64).to_i16() - 1500i16
+        pcm.push_u16_le(v.to_u16())
+        pcm.push_u16_le(w.to_u16())
+        i += 1u64
+    }
+    let bytes: Vec<u8> = pcm.into_vec()
+    flac.encode(format, bytes.view_of()) ?? []
+}
+
+test "native streams a multi-frame FLAC to end on null" {
+    provide { std.sys.MemFs, AlsaShim } {
+        std.sys.Fs.write("/long.flac", stereo_flac(10_000u64))?
+        let n: Native = Native { device: "null", volume: 100u64 }
+        native_load(mut n, "/long.flac")
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        let kinds: Vec<MpvEventKind> = []
+        for e in events { kinds.push(e.kind) }
+        assert kinds.contains(.Duration) && kinds.contains(.AudioParams) && kinds.contains(.EndFileEof)
+        assert n.pending_pcm.len() == 0u64
+        assert n.ended
+        native_close(mut n)
+    }
+}
+
+test "native seek starts inside a decoded frame at the target sample" {
+    provide { std.sys.MemFs, AlsaShim } {
+        let stream: Vec<u8> = stereo_flac(10_000u64)
+        let decoded: flac.Audio = flac.decode(stream.view_of(), 1_000_000u64)?
+        std.sys.Fs.write("/seek.flac", stream)?
+        let n: Native = Native { device: "null", volume: 100u64 }
+        native_load(mut n, "/seek.flac")
+        native_seek(mut n, 0.05)
+        let target: u64 = (0.05f64 * 44100.0f64).to_u64()
+        let fb: u64 = 4u64
+        assert n.base_frame == target
+        assert n.pending_pcm.len() > n.pending_pos
+        let want_start: u64 = target * fb
+        let want_len: u64 = n.pending_pcm.len() - n.pending_pos
+        assert std.bytes.eq(n.pending_pcm.view_of()[n.pending_pos..n.pending_pcm.len()], decoded.pcm_le.view_of()[want_start..want_start + want_len])
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        let kinds: Vec<MpvEventKind> = []
+        for e in events { kinds.push(e.kind) }
+        assert kinds.contains(.TimePos) && kinds.contains(.EndFileEof)
+        native_close(mut n)
+    }
+}

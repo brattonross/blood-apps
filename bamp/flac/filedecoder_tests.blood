@@ -1,0 +1,145 @@
+namespace flac
+
+priv fn make_pcm(frames: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(frames * 4u64)
+    let i: u64 = 0u64
+    while i < frames {
+        let v: i16 = ((i * 37u64 + 11u64) % 2001u64).to_i16() - 1000i16
+        let w: i16 = ((i * 19u64 + 5u64) % 1501u64).to_i16() - 750i16
+        out.push((v.to_u16() & 255u16).to_u8())
+        out.push((v.to_u16() >> 8u16).to_u8())
+        out.push((w.to_u16() & 255u16).to_u8())
+        out.push((w.to_u16() >> 8u16).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+priv fn with_nonzero_padding(stream: [u8]) -> Vec<u8> {
+    let pos: u64 = 4u64
+    let last_pos: u64 = 0u64
+    let last: bool = false
+    while !last {
+        last = (stream[pos] & 0x80u8) != 0u8
+        if last { last_pos = pos }
+        let len: u64 = (stream[pos + 1u64].to_u64() << 16u64) | (stream[pos + 2u64].to_u64() << 8u64) | stream[pos + 3u64].to_u64()
+        pos += 4u64 + len
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(stream.len() + 8u64)
+    let i: u64 = 0u64
+    while i < pos {
+        if i == last_pos {
+            out.push_byte(stream[i] & 0x7Fu8)
+        } else {
+            out.push_byte(stream[i])
+        }
+        i += 1u64
+    }
+    out.push_byte(0x81u8)
+    out.push_byte(0u8)
+    out.push_byte(0u8)
+    out.push_byte(4u8)
+    out.push_byte(0xAAu8)
+    out.push_byte(0xBBu8)
+    out.push_byte(0xCCu8)
+    out.push_byte(0xDDu8)
+    while i < stream.len() {
+        out.push_byte(stream[i])
+        i += 1u64
+    }
+    out.into_vec()
+}
+
+priv fn drain_decoder(mut dec: FileDecoder) -> Result<Vec<u8>, Error> needs { std.sys.Fs } {
+    let out: Vec<u8> = []
+    let frame: Vec<u8> = []
+    while true {
+        let r: Result<Option<u64>, Error> = try { .Ok(dec.next_frame(mut frame)?) } catch { e => .Err(e) }
+        match r {
+            .Ok(.Some(_)) => {
+                for b in frame.view_of() { out.push(b) }
+            },
+            .Ok(.None) => return .Ok(move out),
+            .Err(e) => return .Err(e),
+        }
+    }
+    .Ok(move out)
+}
+
+test "FileDecoder streams frames matching whole-buffer decode" {
+    provide { std.sys.MemFs } {
+        let fmt: Format = Format { sample_rate: 44100u32, channels: 2u8, bits_per_sample: 16u8 }
+        let pcm: Vec<u8> = make_pcm(10_000u64)
+        let stream: Vec<u8> = encode(fmt, pcm.view_of())?
+        let expected: Audio = decode(stream.view_of(), 1_000_000u64)?
+        std.sys.Fs.write("/stream.flac", stream)?
+        let dec: FileDecoder = FileDecoder.open("/stream.flac")?
+        assert dec.format() == fmt
+        assert dec.total_samples() == 10_000u64
+        assert !dec.is_finished()
+        let res: Result<Vec<u8>, Error> = drain_decoder(mut dec)
+        let got: Vec<u8> = match res { .Ok(v) => v, .Err(e) => fail e }
+        assert std.bytes.eq(got.view_of(), expected.pcm_le.view_of())
+        assert dec.decoded_samples() == 10_000u64
+        assert dec.is_finished()
+        dec.close()
+    }
+}
+
+test "FileDecoder and decode accept non-zero padding" {
+    provide { std.sys.MemFs } {
+        let fmt: Format = Format { sample_rate: 44100u32, channels: 2u8, bits_per_sample: 16u8 }
+        let pcm: Vec<u8> = make_pcm(1000u64)
+        let stream: Vec<u8> = encode(fmt, pcm.view_of())?
+        let padded: Vec<u8> = with_nonzero_padding(stream.view_of())
+        let audio: Audio = decode(padded.view_of(), 1_000_000u64)?
+        assert std.bytes.eq(audio.pcm_le.view_of(), pcm.view_of())
+        std.sys.Fs.write("/padded.flac", padded)?
+        let dec: FileDecoder = FileDecoder.open("/padded.flac")?
+        let got: Vec<u8> = match drain_decoder(mut dec) { .Ok(v) => v, .Err(e) => fail e }
+        assert std.bytes.eq(got.view_of(), pcm.view_of())
+        dec.close()
+    }
+}
+
+test "FileDecoder rewinds and detects corruption, trailing bytes, and missing files" {
+    provide { std.sys.MemFs } {
+        let fmt: Format = Format { sample_rate: 48000u32, channels: 1u8, bits_per_sample: 16u8 }
+        let pcm: Vec<u8> = make_pcm(5000u64)
+        let mono: Vec<u8> = []
+        let i: u64 = 0u64
+        while i < 5000u64 {
+            mono.push(pcm[i * 4u64])
+            mono.push(pcm[i * 4u64 + 1u64])
+            i += 1u64
+        }
+        let stream: Vec<u8> = encode(fmt, mono.view_of())?
+        std.sys.Fs.write("/mono.flac", stream)?
+        let dec: FileDecoder = FileDecoder.open("/mono.flac")?
+        let first: Vec<u8> = match drain_decoder(mut dec) { .Ok(v) => v, .Err(e) => fail e }
+        dec.rewind()
+        let second: Vec<u8> = match drain_decoder(mut dec) { .Ok(v) => v, .Err(e) => fail e }
+        assert std.bytes.eq(first.view_of(), mono.view_of())
+        assert std.bytes.eq(second.view_of(), mono.view_of())
+        dec.close()
+
+        let bad_md5: Vec<u8> = encode(fmt, mono.view_of())?
+        bad_md5[26] = bad_md5[26] ^ 1u8
+        std.sys.Fs.write("/badmd5.flac", bad_md5)?
+        let bad_dec: FileDecoder = FileDecoder.open("/badmd5.flac")?
+        let bad_res: Result<Vec<u8>, Error> = drain_decoder(mut bad_dec)
+        assert bad_res is .Err(.ChecksumMismatch)
+        bad_dec.close()
+
+        let trailing: Vec<u8> = encode(fmt, mono.view_of())?
+        trailing.push(0u8)
+        std.sys.Fs.write("/trailing.flac", trailing)?
+        let trail_dec: FileDecoder = FileDecoder.open("/trailing.flac")?
+        let trail_res: Result<Vec<u8>, Error> = drain_decoder(mut trail_dec)
+        assert trail_res is .Err(.Malformed)
+        trail_dec.close()
+
+        let missing: Result<FileDecoder, Error> = try { .Ok(FileDecoder.open("/missing.flac")?) } catch { e => .Err(e) }
+        assert missing is .Err(.Io)
+    }
+}

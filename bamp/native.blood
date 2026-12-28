@@ -1,0 +1,368 @@
+@derive(Copy, Eq, Show)
+pub enum MpvEventKind {
+    Other,
+    TimePos,
+    Duration,
+    Pause,
+    EofReached,
+    IdleActive,
+    Metadata,
+    AudioParams,
+    FileLoaded,
+    EndFileEof,
+    EndFileError,
+    EndFileOther,
+}
+
+pub struct MpvEvent {
+    kind: MpvEventKind = .Other,
+    num: f64 = 0.0,
+    flag: bool = false,
+    artist: str = "",
+    album: str = "",
+    title: str = "",
+    year: str = "",
+    sample_rate: u64 = 0,
+    error: str = "",
+}
+
+
+namespace bamp
+
+pub struct Native {
+    device: str = "default",
+    sink: Option<Sink> = .None,
+    format: flac.Format = flac.Format { sample_rate: 0u32, channels: 0u8, bits_per_sample: 0u8 },
+    decoder: flac.FileDecoder = flac.FileDecoder.empty(),
+    pending_pcm: Vec<u8> = [],
+    pending_pos: u64 = 0u64,
+    written_bytes: u64 = 0u64,
+    base_frame: u64 = 0u64,
+    stream_done: bool = true,
+    paused: bool = false,
+    ended: bool = true,
+    volume: u64 = 80u64,
+    last_pos_cs: i64 = -1i64,
+    alive: bool = true,
+    scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pending: Vec<MpvEvent> = [],
+}
+
+priv fn ev_kind(kind: MpvEventKind) -> MpvEvent {
+    let e: MpvEvent = MpvEvent {}
+    e.kind = kind
+    e
+}
+
+priv fn ev_timepos(secs: f64) -> MpvEvent {
+    let e: MpvEvent = MpvEvent {}
+    e.kind = .TimePos
+    e.num = secs
+    e
+}
+
+priv fn ev_duration(secs: f64) -> MpvEvent {
+    let e: MpvEvent = MpvEvent {}
+    e.kind = .Duration
+    e.num = secs
+    e
+}
+
+priv fn ev_audio(sample_rate: u64) -> MpvEvent {
+    let e: MpvEvent = MpvEvent {}
+    e.kind = .AudioParams
+    e.sample_rate = sample_rate
+    e
+}
+
+priv fn ev_error(msg: str) -> MpvEvent {
+    let e: MpvEvent = MpvEvent {}
+    e.kind = .EndFileError
+    e.error = msg.clone()
+    e
+}
+
+priv fn close_sink(mut n: Native) needs { AlsaShim } {
+    match n.sink {
+        .Some(s) => {
+            Sink.close(s)
+            n.sink = .None
+        },
+        .None => (),
+    }
+}
+
+priv fn close_decoder(mut n: Native) needs { std.sys.Fs } {
+    n.decoder.close()
+}
+
+pub fn native_open(volume: u64) -> Native needs { std.sys.Env } {
+    let dev: str = std.sys.Env.var("BAMP_ALSA_DEVICE") ?? "default"
+    Native { device: dev, volume }
+}
+
+pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim } {
+    close_sink(mut n)
+    close_decoder(mut n)
+    n.pending.clear()
+    n.pending_pcm.clear()
+    n.pending_pos = 0u64
+    n.written_bytes = 0u64
+    n.base_frame = 0u64
+    n.stream_done = true
+    n.paused = false
+    n.ended = true
+    n.last_pos_cs = -1i64
+    let opened: Result<flac.FileDecoder, flac.Error> = try { .Ok(flac.FileDecoder.open(path)?) } catch { e => .Err(e) }
+    let decoder: flac.FileDecoder = match opened {
+        .Ok(d) => d,
+        .Err(e) => {
+            let msg: str = if e is .Io { "cannot read ${path}" } else { flac_message(e) }
+            n.pending.push(ev_error(msg))
+            return
+        },
+    }
+    let fmt: flac.Format = decoder.format()
+    let total: u64 = decoder.total_samples()
+    let opened_sink: Result<Sink, Error> = try { .Ok(Sink.open(n.device, fmt, 120_000u32)?) } catch { e => .Err(e) }
+    let sink: Sink = match opened_sink {
+        .Ok(s) => s,
+        .Err(e) => {
+            decoder.close()
+            n.pending.push(ev_error(e.message))
+            return
+        },
+    }
+    let rc: i32 = Sink.set_nonblock(sink)
+    if rc < 0i32 {
+        Sink.close(sink)
+        decoder.close()
+        n.pending.push(ev_error("cannot switch ALSA device to non-blocking mode"))
+        return
+    }
+    let rate: u64 = fmt.sample_rate.to_u64()
+    let secs: f64 = if total > 0u64 && rate > 0u64 { total.to_f64() / rate.to_f64() } else { 0.0 }
+    n.format = fmt
+    n.decoder = decoder
+    n.sink = .Some(sink)
+    n.pending_pcm.clear()
+    n.pending_pos = 0u64
+    n.written_bytes = 0u64
+    n.base_frame = 0u64
+    n.stream_done = false
+    n.ended = false
+    n.pending.push(ev_duration(secs))
+    n.pending.push(ev_audio(rate))
+    n.last_pos_cs = -1i64
+}
+
+pub fn native_set_paused(mut n: Native, paused: bool) {
+    n.paused = paused
+}
+
+pub fn native_stop(mut n: Native) needs { std.sys.Fs, AlsaShim } {
+    close_sink(mut n)
+    close_decoder(mut n)
+    n.pending.clear()
+    n.pending_pcm.clear()
+    n.pending_pos = 0u64
+    n.written_bytes = 0u64
+    n.base_frame = 0u64
+    n.stream_done = true
+    n.ended = true
+    n.paused = false
+    n.last_pos_cs = -1i64
+}
+
+pub fn native_set_volume(mut n: Native, volume: u64) {
+    n.volume = volume
+}
+
+pub fn native_seek(mut n: Native, secs: f64) needs { std.sys.Fs, AlsaShim } {
+    let rate: u64 = n.format.sample_rate.to_u64()
+    let fb: u64 = n.format.channels.to_u64() * (n.format.bits_per_sample.to_u64() / 8u64)
+    if rate == 0u64 || fb == 0u64 || !n.decoder.is_open() { return }
+    let total: u64 = n.decoder.total_samples()
+    let safe: f64 = if secs > 0.0 { secs } else { 0.0 }
+    let wanted: u64 = (safe * rate.to_f64()).to_u64()
+    let target: u64 = if total > 0u64 && wanted > total { total } else { wanted }
+    n.pending_pcm.clear()
+    n.pending_pos = 0u64
+    n.written_bytes = 0u64
+    n.base_frame = target
+    n.stream_done = false
+    n.ended = false
+    n.last_pos_cs = -1i64
+    let sink: Option<Sink> = n.sink
+    match sink {
+        .Some(s) => Sink.flush(s),
+        .None => (),
+    }
+    n.decoder.rewind()
+    let failed: bool = false
+    if target > 0u64 {
+        let done: bool = false
+        while !done {
+            let before: u64 = n.decoder.decoded_samples()
+            let frame_res: Result<Option<u64>, flac.Error> = try { .Ok(n.decoder.next_frame(mut n.pending_pcm)?) } catch { e => .Err(e) }
+            match frame_res {
+                .Ok(.Some(_)) => {
+                    let after: u64 = n.decoder.decoded_samples()
+                    if after >= target {
+                        let offset_frames: u64 = target - before
+                        n.pending_pos = offset_frames * fb
+                        done = true
+                    } else {
+                        n.pending_pos = 0u64
+                    }
+                },
+                .Ok(.None) => {
+                    n.stream_done = true
+                    n.pending_pcm.clear()
+                    n.pending_pos = 0u64
+                    done = true
+                },
+                .Err(e) => {
+                    n.pending.push(ev_error("FLAC seek failed: ${flac_message(e)}"))
+                    close_sink(mut n)
+                    n.stream_done = true
+                    n.ended = true
+                    n.pending_pcm.clear()
+                    n.pending_pos = 0u64
+                    failed = true
+                    done = true
+                },
+            }
+        }
+    }
+    if !failed {
+        n.pending.push(ev_timepos(target.to_f64() / rate.to_f64()))
+    }
+}
+
+priv fn native_pump(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, AlsaShim } {
+    if n.ended || n.paused { return }
+    let sink: Sink = match n.sink {
+        .Some(s) => s,
+        .None => return,
+    }
+    let fb: u64 = n.format.channels.to_u64() * (n.format.bits_per_sample.to_u64() / 8u64)
+    if fb == 0u64 { return }
+    while true {
+        if n.pending_pos >= n.pending_pcm.len() {
+            if n.stream_done { break }
+            n.pending_pos = 0u64
+            let frame_res: Result<Option<u64>, flac.Error> = try { .Ok(n.decoder.next_frame(mut n.pending_pcm)?) } catch { e => .Err(e) }
+            match frame_res {
+                .Ok(.Some(_)) => (),
+                .Ok(.None) => {
+                    n.stream_done = true
+                    let rate: u64 = n.format.sample_rate.to_u64()
+                    if n.decoder.total_samples() == 0u64 && rate > 0u64 {
+                        let decoded: u64 = n.decoder.decoded_samples()
+                        if decoded > 0u64 {
+                            out.push(ev_duration(decoded.to_f64() / rate.to_f64()))
+                        }
+                    }
+                    break
+                },
+                .Err(e) => {
+                    out.push(ev_error("FLAC decode failed: ${flac_message(e)}"))
+                    close_decoder(mut n)
+                    close_sink(mut n)
+                    n.pending_pcm.clear()
+                    n.pending_pos = 0u64
+                    n.stream_done = true
+                    n.ended = true
+                    return
+                },
+            }
+        }
+        let total_bytes: u64 = n.pending_pcm.len()
+        let left_bytes: u64 = total_bytes - n.pending_pos
+        let left_frames: u64 = left_bytes / fb
+        if left_frames == 0u64 {
+            n.pending_pos = total_bytes
+            continue
+        }
+        let frames: u64 = if left_frames > 1024u64 { 1024u64 } else { left_frames }
+        let bytes: u64 = frames * fb
+        let start: u64 = n.pending_pos
+        let end: u64 = start + bytes
+        let outcome: WriteOutcome = if n.volume >= 100u64 {
+            Sink.try_write(sink, n.pending_pcm.view_of()[start..end])
+        } else {
+            n.scratch.clear()
+            n.scratch.push_bytes(n.pending_pcm.view_of()[start..end])
+            let sb: [u8] = n.scratch.slice_mut(0u64, bytes)
+            apply_gain_bytes(mut sb, n.format, n.volume)
+            Sink.try_write(sink, sb)
+        }
+        match outcome {
+            .Wrote(written) => {
+                n.pending_pos += written
+                n.written_bytes += written
+                if written < bytes { break }
+            },
+            .WouldBlock => break,
+            .Failed(msg) => {
+                out.push(ev_error("ALSA playback failed: ${msg}"))
+                close_sink(mut n)
+                n.ended = true
+                return
+            },
+        }
+    }
+    let delay: i64 = Sink.delay_frames(sink)
+    let written_frames: u64 = n.written_bytes / fb
+    let played_now: u64 = if delay > 0i64 {
+        let d: u64 = delay.to_u64()
+        if written_frames > d { written_frames - d } else { 0u64 }
+    } else {
+        written_frames
+    }
+    let played: u64 = n.base_frame + played_now
+    let rate: u64 = n.format.sample_rate.to_u64()
+    if rate > 0u64 {
+        let cs: u64 = played * 100u64 / rate
+        if cs.to_i64() != n.last_pos_cs {
+            n.last_pos_cs = cs.to_i64()
+            out.push(ev_timepos(played.to_f64() / rate.to_f64()))
+        }
+    }
+    if n.stream_done && n.pending_pos >= n.pending_pcm.len() && delay <= 0i64 {
+        close_sink(mut n)
+        n.ended = true
+        out.push(ev_kind(.EndFileEof))
+    }
+}
+
+pub fn native_poll(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, AlsaShim } {
+    let drained: Vec<MpvEvent> = []
+    while n.pending.len() > 0u64 {
+        let popped: Option<MpvEvent> = try { .Some(n.pending.pop()?) } catch { std.NotFound {} => .None }
+        match popped {
+            .Some(e) => drained.push(move e),
+            .None => break,
+        }
+    }
+    while drained.len() > 0u64 {
+        let popped: Option<MpvEvent> = try { .Some(drained.pop()?) } catch { std.NotFound {} => .None }
+        match popped {
+            .Some(e) => out.push(move e),
+            .None => break,
+        }
+    }
+    native_pump(mut n, mut out)
+}
+
+pub fn native_close(mut n: Native) needs { std.sys.Fs, AlsaShim } {
+    close_sink(mut n)
+    close_decoder(mut n)
+    n.pending_pcm.clear()
+    n.pending_pos = 0u64
+    n.written_bytes = 0u64
+    n.base_frame = 0u64
+    n.stream_done = true
+    n.pending.clear()
+}

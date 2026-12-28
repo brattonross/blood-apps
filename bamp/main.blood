@@ -1,0 +1,385 @@
+namespace bamp
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bamp ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bamp ${VERSION_TRIPLE} — a retro terminal music player for local files
+
+usage: bamp [options] [file | folder ...]
+
+  With no paths, bamp scans the current folder.
+
+options:
+  -a, --auto-play      start playing as soon as bamp opens
+      --shuffle        start with shuffle on
+      --repeat MODE    repeat mode: off, all, one (default: off)
+      --volume N       starting volume, 0-100 (default: 80)
+      --list           print the scanned tracks and exit
+  -h, --help           show this help
+  -v, --version        show the version
+
+keys:
+  Space play/pause        Enter play selected      j/k or Up/Down move
+  > or . next             < or , previous          g/G first/last
+  Left/Right seek 5s      Shift+Left/Right 30s     + / - volume
+  m or \\ mute             s stop                   z shuffle
+  r repeat (off/all/one)  / filter playlist        ? help
+  q or Ctrl+C quit
+
+bamp plays audio natively through ALSA and pkg/flac.
+"
+
+pub struct Options {
+    paths: Vec<str> = [],
+    auto_play: bool = false,
+    shuffle: bool = false,
+    repeat: Repeat = .Off,
+    volume: u64 = 80,
+    help: bool = false,
+    version: bool = false,
+    list: bool = false,
+    error: Option<str> = .None,
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0
+    let positional_only: bool = false
+    while i < words.len() {
+        let a: str = words[i]
+        if !positional_only && a == "--" {
+            positional_only = true
+        } else if !positional_only && (a == "-h" || a == "--help") {
+            o.help = true
+        } else if !positional_only && (a == "-v" || a == "--version") {
+            o.version = true
+        } else if !positional_only && (a == "-a" || a == "--auto-play") {
+            o.auto_play = true
+        } else if !positional_only && a == "--no-auto-play" {
+            o.auto_play = false
+        } else if !positional_only && a == "--shuffle" {
+            o.shuffle = true
+        } else if !positional_only && a == "--no-shuffle" {
+            o.shuffle = false
+        } else if !positional_only && a == "--list" {
+            o.list = true
+        } else if !positional_only && (a == "--repeat" || a.starts_with("--repeat=")) {
+            let val: str = if a == "--repeat" {
+                i += 1
+                if i >= words.len() {
+                    o.error = .Some("--repeat needs off, all or one")
+                    break
+                }
+                words[i].clone()
+            } else {
+                a[9..a.len()].clone()
+            }
+            if val == "off" {
+                o.repeat = .Off
+            } else if val == "all" {
+                o.repeat = .All
+            } else if val == "one" {
+                o.repeat = .One
+            } else {
+                o.error = .Some("--repeat takes off, all or one")
+                break
+            }
+        } else if !positional_only && (a == "--volume" || a.starts_with("--volume=")) {
+            let val: str = if a == "--volume" {
+                i += 1
+                if i >= words.len() {
+                    o.error = .Some("--volume needs a number from 0 to 100")
+                    break
+                }
+                words[i].clone()
+            } else {
+                a[9..a.len()].clone()
+            }
+            let parsed: Option<u64> = try {
+                .Some(std.text.parse_u64(val)?)
+            } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if parsed is .Some(v) && v <= 100u64 {
+                o.volume = v
+            } else {
+                o.error = .Some("--volume takes a number from 0 to 100")
+                break
+            }
+        } else if !positional_only && a.starts_with("-") && a.len() > 1 {
+            o.error = .Some("unknown option: ${clean_text(a)}")
+            break
+        } else {
+            o.paths.push(a.clone())
+        }
+        i += 1
+    }
+    o
+}
+
+pub fn source_label(paths: [str]) -> str {
+    if paths.len() == 0 { return "cwd" }
+    if paths.len() > 1 { return "${paths.len()} locations" }
+    let raw: str = paths[0]
+    let b: [u8] = raw
+    let end: u64 = b.len
+    while end > 1 && b[end - 1] == '/' { end -= 1 }
+    let trimmed: str = raw[0..end].clone()
+    let base: str = basename(trimmed)
+    if base.len() == 0 || base == "." || base == "/" { "cwd" } else { clean_text(base) }
+}
+
+fn write_stdout(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("bamp: <stdout>: $kind"); 1 },
+    }
+}
+
+fn write_text(text: str) -> u8 needs { std.sys.Stdio } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
+    b.push_str(text)
+    write_stdout(b.view_of())
+}
+
+fn print_scan_errors(errors: [str]) needs { std.sys.Stdio } {
+    for i in 0..errors.len() {
+        std.sys.Stdio.eprintln("bamp: ${errors[i]}")
+    }
+}
+
+pub fn run_list(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let paths: Vec<str> = if o.paths.len() > 0 { o.paths } else {
+        let d: Vec<str> = []
+        d.push(".")
+        d
+    }
+    let res: ScanResult = scan_paths(paths.view_of())
+    for i in 0..res.errors.len() { std.sys.Stdio.eprintln("bamp: ${res.errors[i]}") }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    for i in 0..res.tracks.len() {
+        let t: Track = res.tracks[i]
+        let n: u64 = if t.number > 0 { t.number } else { i + 1 }
+        let num: str = if n < 10 { "0${n}" } else { "${n}" }
+        out.push_str("${num}. ${now_line(t)}")
+        if t.duration > 0.0 { out.push_str("  [${format_time(t.duration.to_u64())}]") }
+        out.push_byte('\n')
+    }
+    let code: u8 = write_stdout(out.view_of())
+    if code != 0 { return code }
+    if res.tracks.len() == 0 && res.errors.len() > 0 { 1 } else { 0 }
+}
+
+pub fn apply_effect(mut m: Native, u: Ui, e: Effect) needs { std.sys.Fs, AlsaShim } {
+    match e {
+        .None => (),
+        .Load { index } => {
+            if index < u.p.tracks.len() { native_load(mut m, u.p.tracks[index].path) }
+        },
+        .SetPause { paused } => native_set_paused(mut m, paused),
+        .Stop => native_stop(mut m),
+        .SeekAbs { secs } => native_seek(mut m, secs),
+        .SetVolume { volume } => native_set_volume(mut m, volume),
+        .Quit => (),
+    }
+}
+
+pub fn tui_config() -> tui.RunConfig {
+    tui.RunConfig { alt_screen: true, mouse: false, kitty: true, probes: true }
+}
+
+priv fn render_ui(mut rt: tui.Runtime<u8>, u: Ui, now_ns: u64) -> u64 {
+    rt.render_with_canvas(now_ns, |mut v| {
+        v.col(.fill()) { v =>
+            v.canvas("bamp")
+        }
+    }, |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () {
+        terminal.clear(mut g)
+        paint(mut g, u)
+    })
+}
+
+priv fn handle_mpv_events(mut native: Native, mut ui: Ui, mpv_events: [MpvEvent], mut mpv_warned: bool) -> bool needs { std.sys.Fs, AlsaShim } {
+    let dirty: bool = mpv_events.len() > 0
+    for i in 0..mpv_events.len() {
+        let me: MpvEvent = mpv_events[i]
+        match me.kind {
+            .TimePos => player_apply_time(mut ui.p, me.num),
+            .Duration => player_apply_duration(mut ui.p, me.num),
+            .Pause => player_apply_pause(mut ui.p, me.flag),
+            .Metadata => player_apply_metadata(mut ui.p, Tags { artist: me.artist.clone(), title: me.title.clone(), album: me.album.clone(), year: me.year.clone() }, 0u64),
+            .AudioParams => player_apply_metadata(mut ui.p, Tags {}, me.sample_rate),
+            .EndFileEof => {
+                let e: Effect = player_track_end(mut ui.p)
+                apply_effect(mut native, ui, e)
+            },
+            .EndFileError => {
+                let detail: str = if me.error.len() > 0 { ": ${me.error}" } else { "" }
+                ui_say(mut ui, "could not play this track${detail}", true)
+                let e: Effect = player_stop(mut ui.p)
+                apply_effect(mut native, ui, e)
+            },
+            _ => (),
+        }
+    }
+    if !native.alive && !mpv_warned {
+        ui_say(mut ui, "playback stopped unexpectedly", true)
+        mpv_warned = true
+        return true
+    }
+    dirty
+}
+
+priv fn run_tui(mut u: Ui, o: Options) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, AlsaShim } {
+    let cfg: tui.RunConfig = tui_config()
+    let host: terminal.Host = tui.open_host(cfg)
+    if !host.is_tty() {
+        let _ = terminal.Host.close(move host)
+        std.sys.Stdio.eprintln("bamp: the interactive player needs a terminal (try --list)")
+        return 2
+    }
+    let ws: terminal.Winsize = host.size()
+    let caps: terminal.Caps = terminal.caps_from_env()
+    let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, ui.tokens.Theme.Dark, caps, cfg)
+    rt.note_host_size(ws)
+    ui_resize(mut u, rt.cols.to_u64(), rt.rows.to_u64())
+
+    let native: Native = native_open(o.volume)
+    let started: bool = false
+
+    let buf: [u8; 256] = [0u8; 256]
+    let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(32)
+    let mpv_events: Vec<MpvEvent> = Vec.with_capacity<MpvEvent>(64)
+    let dirty: bool = true
+    let quit: bool = false
+    let mpv_warned: bool = false
+    let tick_ns: u64 = 66_000_000u64
+    let last_tick: u64 = host.now()
+    let next_tick: u64 = last_tick
+    while !quit && host.is_tty() {
+        if rt.modes.want != 0u8 {
+            if !host.apply(mut rt.modes) { break }
+        }
+        mpv_events.clear()
+        native_poll(mut native, mut mpv_events)
+        let dirty_now: bool = handle_mpv_events(mut native, mut u, mpv_events.view_of(), mut mpv_warned)
+        if dirty_now { dirty = true }
+        if dirty {
+            let _ = render_ui(mut rt, u, host.now())
+            if !rt.flush(mut host) { break }
+            dirty = false
+            if !started {
+                started = true
+                if o.auto_play && u.p.tracks.len() > 0 {
+                    let e: Effect = player_start(mut u.p, u.p.current)
+                    apply_effect(mut native, u, e)
+                    dirty = true
+                }
+            }
+            if dirty { continue }
+        }
+        let now: u64 = host.now()
+        if now >= next_tick {
+            let dt_ns: u64 = if now > last_tick { now - last_tick } else { 0 }
+            let dt_ms: u64 = dt_ns / 1_000_000u64
+            last_tick = now
+            if dt_ms > 0 {
+                let was_playing: bool = u.p.state is .Playing
+                ui_tick(mut u, dt_ms)
+                if was_playing { dirty = true }
+            }
+            next_tick = std.u64.saturating_add(now, tick_ns)
+            if dirty { continue }
+        }
+        let kd: u64 = rt.keys.deadline
+        let now_wait: u64 = host.now()
+        let pump_at: u64 = std.u64.saturating_add(now_wait, 20_000_000u64)
+        let wait: u64 = if kd != 0 && kd < next_tick { kd } else { next_tick }
+        if pump_at < wait { wait = pump_at }
+        host.sync_input_deadline(kd)
+        let got: i64 = host.read(wait, mut buf)
+        if got < 0 { break }
+        if got > 0 {
+            let is_report: bool = host.last_read_was_report()
+            let slice: [u8] = buf[0..got.to_u64()]
+            events.clear()
+            rt.step_host_bytes(slice, is_report, host.now(), mut events)
+            for i in 0..events.len() {
+                let ev: terminal.Event = events[i]
+                let _ = rt.route_event(ev)
+                if rt.is_dirty() { dirty = true }
+                if ev is terminal.Event.Resize { .. } {
+                    ui_resize(mut u, rt.cols.to_u64(), rt.rows.to_u64())
+                    dirty = true
+                    continue
+                }
+                let e: Effect = ui_on_event(mut u, ev)
+                if e is .Quit {
+                    quit = true
+                    break
+                }
+                if !(e is .None) {
+                    apply_effect(mut native, u, e)
+                    dirty = true
+                } else if ev is terminal.Event.Key { .. } || ev is terminal.Event.Background { .. } {
+                    dirty = true
+                }
+            }
+        }
+    }
+    native_close(mut native)
+    terminal.Host.close(move host).to_u8()
+}
+
+pub fn exec_words(words: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, AlsaShim } {
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bamp: ${msg}")
+        std.sys.Stdio.eprintln("try 'bamp --help'")
+        return 2
+    }
+    if o.help { return write_text(HELP) }
+    if o.version { return write_text("${VERSION}\n") }
+    if o.list { return run_list(o) }
+    if !std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.eprintln("bamp: the interactive player needs a terminal (try --list)")
+        return 2
+    }
+    let paths: Vec<str> = if o.paths.len() > 0 { o.paths.clone() } else {
+        let d: Vec<str> = []
+        d.push(".")
+        d
+    }
+    let res: ScanResult = scan_paths(paths.view_of())
+    if res.tracks.len() == 0 {
+        print_scan_errors(res.errors.view_of())
+        std.sys.Stdio.eprintln("bamp: no audio files found")
+        return 1
+    }
+    let caps: terminal.Caps = terminal.caps_from_env()
+    let pal: Palette = if caps.color == terminal.ColorDepth.Mono { palette_mono() } else { palette_dark() }
+    let p: Player = player_new(res.tracks, o.shuffle, o.repeat, o.volume)
+    let ui: Ui = ui_new(move p, source_label(paths.view_of()), pal)
+    if res.errors.len() > 0 {
+        let first: str = res.errors[0]
+        let extra: str = if res.errors.len() > 1 { " (+${res.errors.len() - 1} more)" } else { "" }
+        ui_say(mut ui, "skipped ${first}${extra}", true)
+    }
+    run_tui(mut ui, o)
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemEnv,
+        terminal.HostSys, std.os.Libc, std.os.ExitCleanup, AlsaShim,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let words: Vec<str> = std.os.args()
+        exec_words(words)
+    }
+}

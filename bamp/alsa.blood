@@ -1,0 +1,106 @@
+namespace bamp
+
+priv extern service AlsaShim {
+    fn pcm_open(name: [u8], rate: u32, channels: u32, bits: u32, latency_us: u32, mut err: [u8]) -> Option<std.ffi.MutPtr<u8>> = "bplay_pcm_open";
+    fn pcm_write(handle: std.ffi.MutPtr<u8>, data: [u8], mut err: [u8]) -> i32 = "bplay_pcm_write";
+    fn pcm_drain(handle: std.ffi.MutPtr<u8>, mut err: [u8]) -> i32 = "bplay_pcm_drain";
+    fn pcm_close(handle: std.ffi.MutPtr<u8>) = "bplay_pcm_close";
+    fn pcm_set_nonblock(handle: std.ffi.MutPtr<u8>, nonblock: i32) -> i32 = "bplay_pcm_set_nonblock";
+    fn pcm_try_write(handle: std.ffi.MutPtr<u8>, data: [u8], mut err: [u8]) -> i64 = "bplay_pcm_try_write";
+    fn pcm_delay_frames(handle: std.ffi.MutPtr<u8>) -> i64 = "bplay_pcm_delay_frames";
+    fn pcm_flush(handle: std.ffi.MutPtr<u8>) = "bplay_pcm_flush";
+}
+
+@derive(Copy)
+pub struct Sink {
+    priv handle: std.ffi.MutPtr<u8>,
+}
+
+@derive(Eq)
+pub enum WriteOutcome {
+    Wrote(u64),
+    WouldBlock,
+    Failed(str),
+}
+
+priv fn err_text(err: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < err.len() && err[n] != 0u8 { n += 1u64 }
+    if n == 0u64 { return "ALSA error" }
+    std.text.from_utf8_lossy(err[0..n])
+}
+
+pub fn Sink.open(device: str, format: flac.Format, latency_us: u32) -> Sink needs { AlsaShim } fails { Error } {
+    let dev: Vec<u8> = std.bytes.of_str(device)
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let opened: Option<std.ffi.MutPtr<u8>> = AlsaShim.pcm_open(
+        dev.view_of(),
+        format.sample_rate,
+        format.channels.to_u32(),
+        format.bits_per_sample.to_u32(),
+        latency_us,
+        mut err.slice_mut(0u64, 256u64),
+    )
+    match opened {
+        .Some(handle) => Sink { handle },
+        .None => fail Error { message: "cannot open ALSA device '${device}': ${err_text(err.view_of())}" },
+    }
+}
+
+pub fn Sink.write(sink: Sink, pcm: [u8]) -> () needs { AlsaShim } fails { Error } {
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let rc: i32 = AlsaShim.pcm_write(sink.handle, pcm, mut err.slice_mut(0u64, 256u64))
+    if rc != 0 {
+        fail Error { message: "ALSA write failed: ${err_text(err.view_of())}" }
+    }
+}
+
+pub fn Sink.drain(sink: Sink) -> () needs { AlsaShim } fails { Error } {
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let rc: i32 = AlsaShim.pcm_drain(sink.handle, mut err.slice_mut(0u64, 256u64))
+    if rc != 0 {
+        fail Error { message: "ALSA drain failed: ${err_text(err.view_of())}" }
+    }
+}
+
+pub fn Sink.close(sink: Sink) needs { AlsaShim } {
+    if !sink.handle.is_null() {
+        AlsaShim.pcm_close(sink.handle)
+    }
+}
+
+pub fn Sink.set_nonblock(sink: Sink) -> i32 needs { AlsaShim } {
+    AlsaShim.pcm_set_nonblock(sink.handle, 1)
+}
+
+pub fn Sink.try_write(sink: Sink, pcm: [u8]) -> WriteOutcome needs { AlsaShim } {
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let rc: i64 = AlsaShim.pcm_try_write(sink.handle, pcm, mut err.slice_mut(0u64, 256u64))
+    if rc > 0i64 { return .Wrote(rc.to_u64()) }
+    if rc == 0i64 { return .WouldBlock }
+    .Failed(err_text(err.view_of()))
+}
+
+pub fn Sink.delay_frames(sink: Sink) -> i64 needs { AlsaShim } {
+    AlsaShim.pcm_delay_frames(sink.handle)
+}
+
+pub fn Sink.flush(sink: Sink) needs { AlsaShim } {
+    AlsaShim.pcm_flush(sink.handle)
+}
+
+pub fn play_clip(device: str, clip: Clip) -> () needs { AlsaShim } fails { Error } {
+    let sink: Sink = Sink.open(device, clip.format, 120_000u32)?
+    let outcome: Result<(), Error> = try {
+        Sink.write(sink, clip.pcm_le.view_of())?
+        Sink.drain(sink)?
+        .Ok(())
+    } catch {
+        e => .Err(e),
+    }
+    Sink.close(sink)
+    match outcome {
+        .Ok(()) => (),
+        .Err(e) => fail e,
+    }
+}

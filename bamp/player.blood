@@ -1,0 +1,269 @@
+namespace bamp
+
+@derive(Copy, Eq, Show)
+pub enum PlayState { Stopped, Playing, Paused }
+
+@derive(Copy, Eq, Show)
+pub enum Repeat { Off, All, One }
+
+@derive(Copy, Show)
+pub enum Effect {
+    None,
+    Load { index: u64 },
+    SetPause { paused: bool },
+    Stop,
+    SeekAbs { secs: f64 },
+    SetVolume { volume: u64 },
+    Quit,
+}
+
+pub struct Player {
+    tracks: Vec<Track> = [],
+    state: PlayState = .Stopped,
+    current: u64 = 0,
+    time_pos: f64 = 0.0,
+    duration: f64 = 0.0,
+    volume: u64 = 80,
+    muted: bool = false,
+    last_volume: u64 = 80,
+    shuffle: bool = false,
+    repeat: Repeat = .Off,
+    order: Vec<u64> = [],
+    order_pos: u64 = 0,
+    seed: u64 = 0x9E3779B97F4A7C15,
+}
+
+pub fn player_new(move tracks: Vec<Track>, shuffle: bool, repeat: Repeat, volume: u64) -> Player {
+    let p: Player = Player { tracks: move tracks, shuffle, repeat, volume }
+    if p.tracks.len() > 0 {
+        p.duration = p.tracks[0].duration
+    }
+    if shuffle {
+        rebuild_shuffle(mut p, 0)
+    } else {
+        rebuild_identity(mut p)
+    }
+    p
+}
+
+priv fn rebuild_identity(mut p: Player) {
+    p.order.clear()
+    for i in 0..p.tracks.len() { p.order.push(i) }
+    p.order_pos = p.current
+}
+
+priv fn next_rand(mut p: Player) -> u64 {
+    let x: u64 = p.seed
+    let x1: u64 = x ^ (x << 13)
+    let x2: u64 = x1 ^ (x1 >> 7)
+    let x3: u64 = x2 ^ (x2 << 17)
+    p.seed = x3
+    x3
+}
+
+priv fn rebuild_shuffle(mut p: Player, first: u64) {
+    p.order.clear()
+    let n: u64 = p.tracks.len()
+    if n == 0 {
+        p.order_pos = 0
+        return
+    }
+    p.order.push(first)
+    let rest: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        if i != first { rest.push(i) }
+    }
+    if rest.len() > 0 {
+        let i: u64 = rest.len() - 1
+        while i > 0 {
+            let j: u64 = next_rand(mut p) % (i + 1)
+            let tmp: u64 = rest[i]
+            rest[i] = rest[j]
+            rest[j] = tmp
+            i -= 1
+        }
+        for k in 0..rest.len() { p.order.push(rest[k]) }
+    }
+    p.order_pos = 0
+}
+
+pub fn player_toggle(mut p: Player, selected: u64) -> Effect {
+    if p.tracks.len() == 0 { return Effect.None }
+    match p.state {
+        .Stopped => player_start(mut p, selected),
+        .Playing => {
+            p.state = .Paused
+            Effect.SetPause { paused: true }
+        },
+        .Paused => {
+            p.state = .Playing
+            Effect.SetPause { paused: false }
+        },
+    }
+}
+
+pub fn player_start(mut p: Player, idx: u64) -> Effect {
+    let n: u64 = p.tracks.len()
+    if n == 0 { return Effect.None }
+    let target: u64 = if idx >= n { n - 1 } else { idx }
+    p.current = target
+    p.time_pos = 0.0
+    p.duration = p.tracks[target].duration
+    p.state = .Playing
+    if p.shuffle {
+        rebuild_shuffle(mut p, target)
+    } else {
+        rebuild_identity(mut p)
+    }
+    Effect.Load { index: target }
+}
+
+priv fn load_order_pos(mut p: Player, pos: u64) -> Effect {
+    if p.order.len() == 0 { return Effect.None }
+    p.order_pos = pos
+    let idx: u64 = p.order[pos]
+    p.current = idx
+    p.time_pos = 0.0
+    p.duration = p.tracks[idx].duration
+    p.state = .Playing
+    Effect.Load { index: idx }
+}
+
+pub fn player_next(mut p: Player) -> Effect {
+    if p.tracks.len() == 0 || p.order.len() == 0 { return Effect.None }
+    if p.order_pos + 1 < p.order.len() { return load_order_pos(mut p, p.order_pos + 1) }
+    if p.repeat is .All { return load_order_pos(mut p, 0) }
+    p.state = .Stopped
+    p.time_pos = 0.0
+    Effect.Stop
+}
+
+pub fn player_prev(mut p: Player) -> Effect {
+    if p.tracks.len() == 0 || p.order.len() == 0 { return Effect.None }
+    if p.state is .Stopped { return Effect.None }
+    if p.time_pos > 3.0 {
+        p.time_pos = 0.0
+        return Effect.SeekAbs { secs: 0.0 }
+    }
+    if p.order_pos > 0 { return load_order_pos(mut p, p.order_pos - 1) }
+    if p.repeat is .All { return load_order_pos(mut p, p.order.len() - 1) }
+    p.time_pos = 0.0
+    Effect.SeekAbs { secs: 0.0 }
+}
+
+pub fn player_track_end(mut p: Player) -> Effect {
+    if p.tracks.len() == 0 || p.order.len() == 0 || p.state is .Stopped { return Effect.None }
+    if p.repeat is .One { return load_order_pos(mut p, p.order_pos) }
+    if p.order_pos + 1 < p.order.len() { return load_order_pos(mut p, p.order_pos + 1) }
+    if p.repeat is .All { return load_order_pos(mut p, 0) }
+    p.state = .Stopped
+    p.time_pos = 0.0
+    Effect.Stop
+}
+
+pub fn player_stop(mut p: Player) -> Effect {
+    if p.tracks.len() == 0 { return Effect.None }
+    p.state = .Stopped
+    p.time_pos = 0.0
+    Effect.Stop
+}
+
+pub fn player_seek_rel(mut p: Player, delta: f64) -> Effect {
+    if p.tracks.len() == 0 || p.state is .Stopped { return Effect.None }
+    let target: f64 = p.time_pos + delta
+    if !(target > 0.0) { target = 0.0 }
+    if p.duration > 0.0 && target > p.duration { target = p.duration }
+    p.time_pos = target
+    Effect.SeekAbs { secs: target }
+}
+
+pub fn player_adjust_volume(mut p: Player, delta: i64) -> Effect {
+    let raw: i64 = p.volume.to_i64() + delta
+    let clamped: i64 = if raw < 0 { 0 } else if raw > 100 { 100 } else { raw }
+    p.volume = clamped.to_u64()
+    p.muted = false
+    p.last_volume = p.volume
+    Effect.SetVolume { volume: p.volume }
+}
+
+pub fn player_toggle_mute(mut p: Player) -> Effect {
+    if p.muted {
+        p.muted = false
+        p.volume = p.last_volume
+    } else {
+        p.muted = true
+        p.last_volume = p.volume
+        p.volume = 0
+    }
+    Effect.SetVolume { volume: p.volume }
+}
+
+pub fn player_cycle_repeat(mut p: Player) {
+    p.repeat = match p.repeat {
+        .Off => .All,
+        .All => .One,
+        .One => .Off,
+    }
+}
+
+pub fn player_toggle_shuffle(mut p: Player) {
+    p.shuffle = !p.shuffle
+    if p.tracks.len() == 0 { return }
+    if p.shuffle {
+        rebuild_shuffle(mut p, p.current)
+    } else {
+        rebuild_identity(mut p)
+    }
+}
+
+pub fn player_apply_time(mut p: Player, secs: f64) {
+    if p.state is .Stopped { return }
+    if secs >= 0.0 { p.time_pos = secs }
+}
+
+pub fn player_apply_duration(mut p: Player, secs: f64) {
+    if secs <= 0.0 || p.tracks.len() == 0 { return }
+    p.duration = secs
+    p.tracks[p.current].duration = secs
+}
+
+pub fn player_apply_pause(mut p: Player, paused: bool) {
+    if p.state is .Stopped { return }
+    p.state = if paused { .Paused } else { .Playing }
+}
+
+pub struct Tags {
+    artist: str = "",
+    title: str = "",
+    album: str = "",
+    year: str = "",
+}
+
+pub fn player_apply_metadata(mut p: Player, tags: Tags, sample_rate: u64) {
+    if p.tracks.len() == 0 { return }
+    if tags.artist.len() > 0 { p.tracks[p.current].artist = clean_text(tags.artist) }
+    if tags.title.len() > 0 { p.tracks[p.current].title = clean_text(tags.title) }
+    if tags.album.len() > 0 { p.tracks[p.current].album = clean_text(tags.album) }
+    if tags.year.len() > 0 { p.tracks[p.current].year = parse_year_text(tags.year) }
+    if sample_rate > 0 { p.tracks[p.current].sample_rate = sample_rate }
+}
+
+priv fn parse_year_text(text: str) -> str {
+    let b: [u8] = text
+    if b.len() >= 4 && b[0] >= '0' && b[0] <= '9' && b[1] >= '0' && b[1] <= '9' && b[2] >= '0' && b[2] <= '9' && b[3] >= '0' && b[3] <= '9' {
+        text[0..4].clone()
+    } else {
+        clean_text(text)
+    }
+}
+
+pub fn player_upcoming(p: Player, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(count)
+    if p.order.len() == 0 || count == 0 { return out }
+    let k: u64 = p.order_pos + 1
+    while k < p.order.len() && out.len() < count {
+        out.push(p.order[k])
+        k += 1
+    }
+    out
+}

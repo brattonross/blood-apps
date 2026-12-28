@@ -1,0 +1,533 @@
+namespace bamp
+
+pub const AUDIO_EXTS: [str; 11] = ["flac", "mp3", "m4a", "m4b", "aac", "ogg", "opus", "wav", "wma", "ape", "alac"]
+
+pub struct Track {
+    path: str,
+    title: str,
+    artist: str,
+    album: str,
+    year: str,
+    format: str,
+    duration: f64 = 0.0,
+    sample_rate: u64 = 0,
+    number: u64 = 0,
+}
+
+pub struct ScanResult {
+    tracks: Vec<Track>,
+    errors: Vec<str>,
+}
+
+pub fn is_audio(path: str) -> bool {
+    let ext: str = ext_of(path)
+    if ext.len() == 0 { return false }
+    for i in 0..AUDIO_EXTS.len() {
+        if ext == AUDIO_EXTS[i] { return true }
+    }
+    false
+}
+
+pub fn basename(path: str) -> str {
+    let b: [u8] = path
+    let cut: u64 = loop (i: u64 = b.len()) {
+        if i == 0 { break 0 }
+        if b[i - 1] == '/' { break i }
+        continue(i - 1)
+    }
+    path[cut..b.len()].clone()
+}
+
+pub fn stem(path: str) -> str {
+    let name: str = basename(path)
+    let b: [u8] = name
+    let dot: u64 = loop (i: u64 = b.len()) {
+        if i == 0 { break b.len() }
+        if b[i - 1] == '.' { break i - 1 }
+        continue(i - 1)
+    }
+    if dot > 0 && dot < b.len() { name[0..dot].clone() } else { name }
+}
+
+pub fn ext_of(path: str) -> str {
+    let name: str = basename(path)
+    let b: [u8] = name
+    let dot: u64 = loop (i: u64 = b.len()) {
+        if i == 0 { break b.len() }
+        if b[i - 1] == '.' { break i - 1 }
+        continue(i - 1)
+    }
+    if dot >= b.len() || dot == 0 { return "" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len() - dot)
+    for i in dot + 1..b.len() { out.push_byte(std.text.ascii_lower(b[i])) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn join_path(dir: str, name: str) -> str {
+    if dir.ends_with("/") { return "${dir}${name}" }
+    "${dir}/${name}"
+}
+
+pub fn clean_text(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let cleaned: str = std.text.from_utf8_lossy(out.view_of())
+    if terminal.has_term_hazard(cleaned) { terminal.sanitize_visible(cleaned) } else { cleaned }
+}
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+pub fn natural_cmp(a: str, b: str) -> Ordering {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < ab.len() && j < bb.len() {
+        let ac: u8 = ab[i]
+        let bc: u8 = bb[j]
+        if ac >= '0' && ac <= '9' && bc >= '0' && bc <= '9' {
+            let ae: u64 = i
+            while ae < ab.len() && ab[ae] >= '0' && ab[ae] <= '9' { ae += 1 }
+            let be: u64 = j
+            while be < bb.len() && bb[be] >= '0' && bb[be] <= '9' { be += 1 }
+            let as_: u64 = i
+            while as_ + 1 < ae && ab[as_] == '0' { as_ += 1 }
+            let bs: u64 = j
+            while bs + 1 < be && bb[bs] == '0' { bs += 1 }
+            let alen: u64 = ae - as_
+            let blen: u64 = be - bs
+            if alen != blen { return if alen < blen { .Less } else { .Greater } }
+            let k: u64 = 0
+            while k < alen {
+                let x: u8 = ab[as_ + k]
+                let y: u8 = bb[bs + k]
+                if x != y { return if x < y { .Less } else { .Greater } }
+                k += 1
+            }
+            i = ae
+            j = be
+            continue
+        }
+        let x: u8 = ascii_lower_byte(ac)
+        let y: u8 = ascii_lower_byte(bc)
+        if x != y { return if x < y { .Less } else { .Greater } }
+        i += 1
+        j += 1
+    }
+    if i < ab.len() { return .Greater }
+    if j < bb.len() { return .Less }
+    .Equal
+}
+
+pub fn number_from_filename(path: str) -> u64 {
+    let name: str = basename(path)
+    let b: [u8] = name
+    let v: u64 = 0
+    let i: u64 = 0
+    let digits: u64 = 0
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' && digits < 6 {
+        v = v * 10 + (b[i] - '0').to_u64()
+        i += 1
+        digits += 1
+    }
+    if digits > 0 && i < b.len() && (b[i] == '.' || b[i] == ' ' || b[i] == '-' || b[i] == '_' || b[i] == ')') { v } else { 0 }
+}
+
+pub fn title_from_filename(path: str) -> str {
+    let base: str = stem(path)
+    let b: [u8] = base
+    let i: u64 = 0
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    if i > 0 {
+        while i < b.len() && (b[i] == '.' || b[i] == ' ' || b[i] == '-' || b[i] == '_' || b[i] == ')') { i += 1 }
+    }
+    let t: str = if i > 0 && i < b.len() { base[i..b.len()].clone() } else { base.clone() }
+    let trimmed: str = t.trim()
+    let cleaned: str = clean_text(trimmed)
+    if cleaned.len() > 0 { cleaned } else { clean_text(base) }
+}
+
+pub fn format_from_path(path: str) -> str {
+    let ext: str = ext_of(path)
+    if ext.len() == 0 { return "AUDIO" }
+    let b: [u8] = ext
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() { out.push_byte(if b[i] >= 'a' && b[i] <= 'z' { b[i] - 32u8 } else { b[i] }) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn format_time(secs: u64) -> str {
+    let h: u64 = secs / 3600
+    let m: u64 = (secs % 3600) / 60
+    let s: u64 = secs % 60
+    let ss: str = if s < 10 { "0${s}" } else { "${s}" }
+    if h > 0 {
+        let mm: str = if m < 10 { "0${m}" } else { "${m}" }
+        "${h}:${mm}:${ss}"
+    } else {
+        let mm: str = if m < 10 { "0${m}" } else { "${m}" }
+        "${mm}:${ss}"
+    }
+}
+
+pub fn time_of_seconds(value: f64) -> str {
+    if value <= 0.0 { return "00:00" }
+    format_time(value.to_u64())
+}
+
+pub fn khz_text(hz: u64) -> str {
+    if hz == 0 { return "" }
+    if hz % 1000 == 0 { return "${hz / 1000} kHz" }
+    let tenths: u64 = (hz + 50) / 100
+    "${tenths / 10}.${tenths % 10} kHz"
+}
+
+priv fn be32(d: [u8], at: u64) -> u64 {
+    if at + 4 > d.len() { return 0 }
+    (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64()
+}
+
+priv fn le32(d: [u8], at: u64) -> u64 {
+    if at + 4 > d.len() { return 0 }
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
+}
+
+priv fn synchsafe(d: [u8], at: u64) -> u64 {
+    if at + 4 > d.len() { return 0 }
+    (d[at].to_u64() << 21) | (d[at + 1].to_u64() << 14) | (d[at + 2].to_u64() << 7) | d[at + 3].to_u64()
+}
+
+pub fn ascii_eq_ci(a: [u8], b: str) -> bool {
+    let bb: [u8] = b
+    if a.len() != bb.len() { return false }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a[i]) != ascii_lower_byte(bb[i]) { return false }
+    }
+    true
+}
+
+priv fn parse_year(text: str) -> str {
+    let b: [u8] = text
+    if b.len() >= 4 && b[0] >= '0' && b[0] <= '9' && b[1] >= '0' && b[1] <= '9' && b[2] >= '0' && b[2] <= '9' && b[3] >= '0' && b[3] <= '9' {
+        text[0..4].clone()
+    } else {
+        text.clone()
+    }
+}
+
+priv fn parse_track_number(text: str) -> Option<u64> {
+    let trimmed: str = text.trim()
+    let slash: Option<u64> = try { .Some(trimmed.find("/")?) } catch { std.NotFound { .. } => .None }
+    let raw: str = match slash { .Some(pos) => trimmed[0..pos].trim().clone(), .None => trimmed.clone() }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed
+}
+
+priv fn apply_tag(mut t: Track, key: [u8], value: str) {
+    let v: str = clean_text(value.trim())
+    if v.len() == 0 { return }
+    if ascii_eq_ci(key, "artist") {
+        t.artist = v
+    } else if ascii_eq_ci(key, "album_artist") || ascii_eq_ci(key, "albumartist") {
+        if t.artist.len() == 0 { t.artist = v }
+    } else if ascii_eq_ci(key, "title") {
+        t.title = v
+    } else if ascii_eq_ci(key, "album") {
+        t.album = v
+    } else if ascii_eq_ci(key, "date") || ascii_eq_ci(key, "year") {
+        t.year = parse_year(v)
+    } else if ascii_eq_ci(key, "tracknumber") || ascii_eq_ci(key, "track") {
+        let num: Option<u64> = parse_track_number(v)
+        if num is .Some(n) && n > 0 { t.number = n }
+    }
+}
+
+priv fn parse_vorbis_comments(d: [u8], start: u64, end: u64, mut t: Track) {
+    let pos: u64 = start
+    if pos + 4 > end { return }
+    let vendor: u64 = le32(d, pos)
+    pos += 4
+    if vendor > end - pos { return }
+    pos += vendor
+    if pos + 4 > end { return }
+    let count: u64 = le32(d, pos)
+    pos += 4
+    let i: u64 = 0
+    while i < count && pos + 4 <= end {
+        let clen: u64 = le32(d, pos)
+        pos += 4
+        if clen > end - pos { break }
+        let comment: [u8] = d[pos..pos + clen]
+        pos += clen
+        let eq: u64 = std.bytes.find_byte(comment, 0, comment.len(), '=')
+        if eq < comment.len() {
+            let key: [u8] = comment[0..eq]
+            let value: str = std.text.from_utf8_lossy(comment[eq + 1..comment.len()])
+            apply_tag(mut t, key, value)
+        }
+        i += 1
+    }
+}
+
+priv fn parse_flac(d: [u8], mut t: Track) {
+    let pos: u64 = 4
+    while pos + 4 <= d.len() {
+        let header: u8 = d[pos]
+        let is_last: bool = (header & 0x80u8) != 0
+        let kind: u8 = header & 0x7Fu8
+        let blen: u64 = (d[pos + 1].to_u64() << 16) | (d[pos + 2].to_u64() << 8) | d[pos + 3].to_u64()
+        pos += 4
+        if blen > d.len() - pos { blen = d.len() - pos }
+        if kind == 0 && blen >= 34 {
+            let sr: u64 = (d[pos + 10].to_u64() << 12) | (d[pos + 11].to_u64() << 4) | (d[pos + 12].to_u64() >> 4)
+            let total: u64 = ((d[pos + 13] & 0x0Fu8).to_u64() << 32)
+                | (d[pos + 14].to_u64() << 24) | (d[pos + 15].to_u64() << 16)
+                | (d[pos + 16].to_u64() << 8) | d[pos + 17].to_u64()
+            t.sample_rate = sr
+            if sr > 0 {
+                let secs: f64 = total.to_f64() / sr.to_f64()
+                t.duration = secs
+            }
+        } else if kind == 4 {
+            parse_vorbis_comments(d, pos, pos + blen, mut t)
+        }
+        pos += blen
+        if is_last { break }
+    }
+}
+
+priv fn utf16_units_to_str(units: [u16]) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < units.len() {
+        let u: u32 = units[i].to_u32()
+        if u == 0 { break }
+        if u >= 0xD800u32 && u <= 0xDBFFu32 && i + 1 < units.len() {
+            let lo: u32 = units[i + 1].to_u32()
+            if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                let cp: u32 = 0x10000u32 + ((u - 0xD800u32) << 10) + (lo - 0xDC00u32)
+                out.push_scalar(cp)
+                i += 2
+                continue
+            }
+        }
+        if !(u >= 0xD800u32 && u <= 0xDFFFu32) { out.push_scalar(u) }
+        i += 1
+    }
+    out
+}
+
+priv fn decode_utf16(body: [u8], big_endian: bool) -> str {
+    let units: Vec<u16> = Vec.with_capacity(body.len() / 2)
+    let i: u64 = 0
+    while i + 1 < body.len() {
+        let a: u16 = body[i].to_u16()
+        let b: u16 = body[i + 1].to_u16()
+        units.push(if big_endian { (a << 8) | b } else { a | (b << 8) })
+        i += 2
+    }
+    utf16_units_to_str(units.view_of())
+}
+
+priv fn decode_id3_text(payload: [u8]) -> str {
+    if payload.len() == 0 { return "" }
+    let enc: u8 = payload[0]
+    let body: [u8] = payload[1..payload.len()]
+    if enc == 3u8 {
+        let end: u64 = std.bytes.find_byte(body, 0, body.len(), 0u8)
+        return clean_text(std.text.from_utf8_lossy(body[0..end]))
+    }
+    if enc == 1u8 || enc == 2u8 {
+        let le: bool = enc == 1u8
+        let start: u64 = 0
+        if body.len() >= 2 && body[0] == 0xFFu8 && body[1] == 0xFEu8 { le = true; start = 2 }
+        else if body.len() >= 2 && body[0] == 0xFEu8 && body[1] == 0xFFu8 { le = false; start = 2 }
+        return clean_text(decode_utf16(body[start..body.len()], !le))
+    }
+    let out: str = ""
+    let i: u64 = 0
+    while i < body.len() {
+        let b: u8 = body[i]
+        if b == 0u8 { break }
+        out.push_scalar(b.to_u32())
+        i += 1
+    }
+    clean_text(out)
+}
+
+priv fn parse_id3(d: [u8], mut t: Track) {
+    if d.len() < 10 { return }
+    let version: u8 = d[3]
+    if version != 3u8 && version != 4u8 { return }
+    let flags: u8 = d[5]
+    let total: u64 = synchsafe(d, 6)
+    let pos: u64 = 10
+    if (flags & 0x40u8) != 0 {
+        let ext: u64 = if version == 4u8 { synchsafe(d, pos) } else { be32(d, pos) + 4u64 }
+        pos += ext
+    }
+    let end: u64 = std.num.min<u64>(d.len(), pos + total)
+    while pos + 10 <= end {
+        let id: [u8] = d[pos..pos + 4]
+        if id[0] == 0u8 { break }
+        let size: u64 = if version == 4u8 { synchsafe(d, pos + 4) } else { be32(d, pos + 4) }
+        if size == 0 || size > end - pos - 10 { break }
+        let payload: [u8] = d[pos + 10..pos + 10 + size]
+        if ascii_eq_ci(id, "TIT2") { t.title = decode_id3_text(payload) }
+        else if ascii_eq_ci(id, "TPE1") { t.artist = decode_id3_text(payload) }
+        else if ascii_eq_ci(id, "TALB") { t.album = decode_id3_text(payload) }
+        else if ascii_eq_ci(id, "TDRC") || ascii_eq_ci(id, "TYER") { t.year = parse_year(decode_id3_text(payload)) }
+        else if ascii_eq_ci(id, "TRCK") {
+            let num: Option<u64> = parse_track_number(decode_id3_text(payload))
+            if num is .Some(n) && n > 0 { t.number = n }
+        }
+        pos += 10 + size
+    }
+}
+
+priv fn parse_ogg(d: [u8], mut t: Track) {
+    let opus_tags: [u8; 8] = [0x4Fu8, 0x70u8, 0x75u8, 0x73u8, 0x54u8, 0x61u8, 0x67u8, 0x73u8]
+    let found_opus: u64 = std.bytes.find(d, 0, d.len(), opus_tags)
+    if found_opus < d.len() {
+        parse_vorbis_comments(d, found_opus + 8, d.len(), mut t)
+        return
+    }
+    let vorbis_tag: [u8; 7] = [0x03u8, 0x76u8, 0x6Fu8, 0x72u8, 0x62u8, 0x69u8, 0x73u8]
+    let found_vorbis: u64 = std.bytes.find(d, 0, d.len(), vorbis_tag)
+    if found_vorbis < d.len() {
+        parse_vorbis_comments(d, found_vorbis + 7, d.len(), mut t)
+    }
+}
+
+pub fn parse_header(d: [u8], mut t: Track) {
+    if d.len() >= 4 && d[0] == 'f' && d[1] == 'L' && d[2] == 'a' && d[3] == 'C' {
+        parse_flac(d, mut t)
+    } else if d.len() >= 3 && d[0] == 'I' && d[1] == 'D' && d[2] == '3' {
+        parse_id3(d, mut t)
+    } else if d.len() >= 4 && d[0] == 'O' && d[1] == 'g' && d[2] == 'g' && d[3] == 'S' {
+        parse_ogg(d, mut t)
+    }
+}
+
+pub fn track_from_path(path: str) -> Track {
+    let t: Track = Track {
+        path: path.clone(),
+        title: title_from_filename(path),
+        artist: "",
+        album: "",
+        year: "",
+        format: format_from_path(path),
+        duration: 0.0,
+        sample_rate: 0,
+        number: number_from_filename(path),
+    }
+    t
+}
+
+priv fn close_fd_quiet_fs(move fd: std.os.Fd) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn read_header(path: str, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(max_bytes)
+    let fd_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Fs.open(path, std.sys.OpenHow.Read)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match fd_opt {
+        .Some(fd) => {
+            let got: u64 = try {
+                std.sys.Fs.read_at(fd, 0u64, max_bytes, mut out)?
+            } catch {
+                std.sys.IoError { .. } => 0u64,
+            }
+            let _ = got
+            let _ = close_fd_quiet_fs(move fd)
+        },
+        .None => (),
+    }
+    out
+}
+
+pub fn load_track(path: str) -> Track needs { std.sys.Fs } {
+    let t: Track = track_from_path(path)
+    let data: std.bytes.Bytes = read_header(path, 131072u64)
+    if data.len() > 0 {
+        parse_header(data.view_of(), mut t)
+    }
+    if t.title.len() == 0 { t.title = title_from_filename(path) }
+    t
+}
+
+priv fn collect_dir(dir: str, mut out: Vec<str>, mut errors: Vec<str>) needs { std.sys.Fs } {
+    let stack: Vec<str> = []
+    stack.push(dir.clone())
+    while stack.len() > 0 {
+        let current: str = try { stack.pop()? } catch { std.NotFound {} => break }
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(current)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                errors.push("${clean_text(current)}: $kind")
+                continue
+            },
+        }
+        for i in 0..entries.len() {
+            let e: std.sys.DirEntry = entries[i]
+            if e.hidden || e.name.starts_with(".") { continue }
+            let full: str = join_path(current, e.name)
+            if e.kind is .Dir {
+                stack.push(full)
+            } else if e.kind is .File {
+                if is_audio(full) { out.push(full) }
+            } else if e.kind is .Symlink {
+                if is_audio(full) {
+                    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
+                    if st is .Some(s) && s.kind is .File { out.push(full) }
+                }
+            }
+        }
+    }
+}
+
+pub fn scan_paths(paths: [str]) -> ScanResult needs { std.sys.Fs } {
+    let result: ScanResult = ScanResult { tracks: [], errors: [] }
+    for a in 0..paths.len() {
+        let arg: str = paths[a]
+        let st_opt: Option<std.sys.Stat> = try {
+            .Some(std.sys.Fs.stat(arg)?)
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                result.errors.push("${clean_text(arg)}: $kind")
+                continue
+            },
+        }
+        let st: std.sys.Stat = match st_opt { .Some(s) => s, .None => continue }
+        if st.kind is .Dir {
+            let found: Vec<str> = []
+            collect_dir(arg, mut found, mut result.errors)
+            found.sort_by(|x: str, y: str| -> Ordering { natural_cmp(x, y) })
+            for i in 0..found.len() {
+                result.tracks.push(load_track(found[i]))
+            }
+        } else if is_audio(arg) {
+            result.tracks.push(load_track(arg))
+        } else {
+            result.errors.push("${clean_text(arg)}: not an audio file")
+        }
+    }
+    result
+}

@@ -1,0 +1,699 @@
+namespace bamp
+
+pub const MIN_COLS: u64 = 40
+pub const MIN_ROWS: u64 = 10
+priv const MARGIN: u64 = 3
+
+@derive(Copy)
+pub struct Palette {
+    strong: terminal.Color,
+    text: terminal.Color,
+    muted: terminal.Color,
+    faint: terminal.Color,
+    accent: terminal.Color,
+    accent2: terminal.Color,
+    sel: terminal.Color,
+    good: terminal.Color,
+    warn: terminal.Color,
+    bad: terminal.Color,
+    mono: bool,
+}
+
+pub fn palette_dark() -> Palette {
+    Palette {
+        strong: terminal.hex_color(0xF3F4F6),
+        text: terminal.hex_color(0xD1D5DB),
+        muted: terminal.hex_color(0x9CA3AF),
+        faint: terminal.hex_color(0x6B7280),
+        accent: terminal.hex_color(0x60A5FA),
+        accent2: terminal.hex_color(0x34D399),
+        sel: terminal.hex_color(0x1F2937),
+        good: terminal.hex_color(0x34D399),
+        warn: terminal.hex_color(0xFBBF24),
+        bad: terminal.hex_color(0xF87171),
+        mono: false,
+    }
+}
+
+pub fn palette_light() -> Palette {
+    Palette {
+        strong: terminal.hex_color(0x111827),
+        text: terminal.hex_color(0x1F2937),
+        muted: terminal.hex_color(0x4B5563),
+        faint: terminal.hex_color(0x9CA3AF),
+        accent: terminal.hex_color(0x2563EB),
+        accent2: terminal.hex_color(0x059669),
+        sel: terminal.hex_color(0xE5E7EB),
+        good: terminal.hex_color(0x059669),
+        warn: terminal.hex_color(0xB45309),
+        bad: terminal.hex_color(0xDC2626),
+        mono: false,
+    }
+}
+
+pub fn palette_mono() -> Palette {
+    Palette {
+        strong: terminal.Color.Default,
+        text: terminal.Color.Default,
+        muted: terminal.Color.Default,
+        faint: terminal.Color.Default,
+        accent: terminal.Color.Default,
+        accent2: terminal.Color.Default,
+        sel: terminal.Color.Default,
+        good: terminal.Color.Default,
+        warn: terminal.Color.Default,
+        bad: terminal.Color.Default,
+        mono: true,
+    }
+}
+
+@derive(Copy)
+priv struct Ground {
+    bg: terminal.Color,
+    attr: terminal.Attr,
+}
+
+priv fn plain() -> Ground { Ground { bg: terminal.Color.Default, attr: terminal.ATTR_NONE } }
+
+priv fn sel_ground(p: Palette) -> Ground {
+    if p.mono { Ground { bg: terminal.Color.Default, attr: terminal.ATTR_REVERSE } }
+    else { Ground { bg: p.sel, attr: terminal.ATTR_NONE } }
+}
+
+priv fn ink(c: terminal.Color, gr: Ground) -> terminal.Style {
+    terminal.Style { fg: c, bg: gr.bg, attr: gr.attr }
+}
+
+priv fn ink_bold(c: terminal.Color, gr: Ground) -> terminal.Style {
+    terminal.Style { fg: c, bg: gr.bg, attr: terminal.attr_with(gr.attr, terminal.ATTR_BOLD) }
+}
+
+priv fn ink_dim(c: terminal.Color, gr: Ground) -> terminal.Style {
+    terminal.Style { fg: c, bg: gr.bg, attr: terminal.attr_with(gr.attr, terminal.ATTR_DIM) }
+}
+
+pub struct Ui {
+    p: Player,
+    cursor: u64 = 0,
+    filter: str = "",
+    filtering: bool = false,
+    help: bool = false,
+    status: str = "",
+    status_bad: bool = false,
+    source: str = "local",
+    width: u64 = 120,
+    height: u64 = 40,
+    pal: Palette,
+    anim_ms: u64 = 0,
+}
+
+pub fn ui_new(move p: Player, source: str, pal: Palette) -> Ui {
+    Ui { p: move p, source: clean_text(source), pal }
+}
+
+pub fn ui_say(mut u: Ui, text: str, bad: bool) {
+    u.status = clean_text(text)
+    u.status_bad = bad
+}
+
+pub fn ui_resize(mut u: Ui, cols: u64, rows: u64) {
+    u.width = cols
+    u.height = rows
+}
+
+pub fn ui_tick(mut u: Ui, dt_ms: u64) {
+    if u.p.state is .Playing { u.anim_ms += dt_ms }
+}
+
+pub fn ui_contains_ci(hay: str, needle: str) -> bool {
+    if needle.len() == 0 { return true }
+    let hb: [u8] = hay
+    let nb: [u8] = needle
+    if nb.len() > hb.len() { return false }
+    let last: u64 = hb.len() - nb.len()
+    for start in 0..last + 1 {
+        let ok: bool = loop (k: u64 = 0) {
+            if k >= nb.len() { break true }
+            if ascii_lower_byte(hb[start + k]) != ascii_lower_byte(nb[k]) { break false }
+            continue(k + 1)
+        }
+        if ok { return true }
+    }
+    false
+}
+
+pub fn ui_matches(t: Track, filter: str) -> bool {
+    if filter.len() == 0 { return true }
+    let hay: str = "${t.title} ${t.artist} ${t.album}"
+    ui_contains_ci(hay, filter)
+}
+
+pub fn ui_visible(u: Ui) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(u.p.tracks.len())
+    if u.filter.len() == 0 {
+        for i in 0..u.p.tracks.len() { out.push(i) }
+        return out
+    }
+    for i in 0..u.p.tracks.len() {
+        if ui_matches(u.p.tracks[i], u.filter) { out.push(i) }
+    }
+    out
+}
+
+priv fn clamp_cursor(mut u: Ui) {
+    let vis: Vec<u64> = ui_visible(u)
+    if vis.len() == 0 {
+        u.cursor = 0
+    } else if u.cursor >= vis.len() {
+        u.cursor = vis.len() - 1
+    }
+}
+
+pub fn ui_selected(u: Ui) -> u64 {
+    let vis: Vec<u64> = ui_visible(u)
+    if vis.len() == 0 { return u.p.current }
+    let c: u64 = if u.cursor < vis.len() { u.cursor } else { vis.len() - 1 }
+    vis[c]
+}
+
+priv fn sync_cursor_to_current(mut u: Ui) {
+    let vis: Vec<u64> = ui_visible(u)
+    for i in 0..vis.len() {
+        if vis[i] == u.p.current {
+            u.cursor = i
+            return
+        }
+    }
+}
+
+priv fn move_cursor(mut u: Ui, delta: i64) {
+    let vis: Vec<u64> = ui_visible(u)
+    if vis.len() == 0 { u.cursor = 0; return }
+    let at: i64 = u.cursor.to_i64() + delta
+    if at < 0 { u.cursor = 0 }
+    else if at.to_u64() >= vis.len() { u.cursor = vis.len() - 1 }
+    else { u.cursor = at.to_u64() }
+}
+
+pub fn ui_on_event(mut u: Ui, ev: terminal.Event) -> Effect {
+    if ev is terminal.Event.Background { light, .. } {
+        if !u.pal.mono { u.pal = if light { palette_light() } else { palette_dark() } }
+        return Effect.None
+    }
+    let code: u32 = match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return Effect.None }
+            if (mods & terminal.MOD_CTRL) != 0 && (code == 'c' || code == 3) { return Effect.Quit }
+            if u.help {
+                u.help = false
+                return Effect.None
+            }
+            if u.filtering {
+                ui_filter_key(mut u, code, mods)
+                return Effect.None
+            }
+            code
+        },
+        _ => return Effect.None,
+    }
+    let mods: u8 = match ev {
+        terminal.Event.Key { mods, .. } => mods,
+        _ => 0u8,
+    }
+    let e: Effect = Effect.None
+    if code == 'q' { return Effect.Quit }
+    if code == '?' {
+        u.help = true
+        return Effect.None
+    }
+    if code == terminal.KEY_ESCAPE {
+        if u.filter.len() > 0 { u.filter = ""; clamp_cursor(mut u) }
+        else if u.status.len() > 0 { u.status = ""; u.status_bad = false }
+        return Effect.None
+    }
+    if code == ' ' {
+        let sel: u64 = ui_selected(u)
+        e = player_toggle(mut u.p, sel)
+    } else if code == terminal.KEY_ENTER {
+        let vis: Vec<u64> = ui_visible(u)
+        if u.p.tracks.len() > 0 && vis.len() > 0 {
+            let sel: u64 = ui_selected(u)
+            e = player_start(mut u.p, sel)
+        }
+    } else if code == 'j' || code == terminal.KEY_DOWN {
+        move_cursor(mut u, 1)
+    } else if code == 'k' || code == terminal.KEY_UP {
+        move_cursor(mut u, -1)
+    } else if code == terminal.KEY_PAGE_DOWN || (code == 'd' && (mods & terminal.MOD_CTRL) != 0) {
+        move_cursor(mut u, 10)
+    } else if code == terminal.KEY_PAGE_UP || (code == 'u' && (mods & terminal.MOD_CTRL) != 0) {
+        move_cursor(mut u, -10)
+    } else if code == 'g' || code == terminal.KEY_HOME {
+        u.cursor = 0
+    } else if code == 'G' || code == terminal.KEY_END {
+        let vis: Vec<u64> = ui_visible(u)
+        u.cursor = if vis.len() > 0 { vis.len() - 1 } else { 0 }
+    } else if code == '>' || code == '.' {
+        e = player_next(mut u.p)
+    } else if code == '<' || code == ',' {
+        e = player_prev(mut u.p)
+    } else if code == terminal.KEY_LEFT {
+        let step: f64 = if (mods & terminal.MOD_SHIFT) != 0 { 30.0 } else { 5.0 }
+        e = player_seek_rel(mut u.p, -step)
+    } else if code == terminal.KEY_RIGHT {
+        let step: f64 = if (mods & terminal.MOD_SHIFT) != 0 { 30.0 } else { 5.0 }
+        e = player_seek_rel(mut u.p, step)
+    } else if code == '+' || code == '=' {
+        e = player_adjust_volume(mut u.p, 5)
+    } else if code == '-' {
+        e = player_adjust_volume(mut u.p, -5)
+    } else if code == 'm' || code == '\\' {
+        e = player_toggle_mute(mut u.p)
+    } else if code == 's' {
+        e = player_stop(mut u.p)
+        sync_cursor_to_current(mut u)
+    } else if code == 'z' {
+        player_toggle_shuffle(mut u.p)
+    } else if code == 'r' {
+        player_cycle_repeat(mut u.p)
+    } else if code == '/' {
+        u.filtering = true
+    } else if code == 'h' || code == 'l' {
+        ()
+    }
+    return e
+}
+
+priv fn ui_filter_key(mut u: Ui, code: u32, mods: u8) {
+    if code == terminal.KEY_ESCAPE {
+        u.filter = ""
+        u.filtering = false
+        clamp_cursor(mut u)
+    } else if code == terminal.KEY_ENTER {
+        u.filtering = false
+        clamp_cursor(mut u)
+    } else if (mods & terminal.MOD_CTRL) != 0 && (code == 'u' || code == 21) {
+        u.filter = ""
+        clamp_cursor(mut u)
+    } else if code == terminal.KEY_BACKSPACE || code == 127 {
+        let f: str = u.filter.clone()
+        let cut: u64 = loop (i: u64 = f.len()) {
+            if i == 0 { break 0 }
+            if f.is_char_boundary(i - 1) { break i - 1 }
+            continue(i - 1)
+        }
+        u.filter = f[0..cut].clone()
+        clamp_cursor(mut u)
+    } else if code >= 0x20 && code != 0x7F && code < 0x110000
+        && (code < 0xD800 || code > 0xDFFF)
+        && (code < 0xE000 || code > 0xF8FF) {
+        let f: str = u.filter.clone()
+        f.push_char(std.text.Char(code))
+        u.filter = f
+        clamp_cursor(mut u)
+    }
+}
+
+priv fn right(mut g: terminal.Grid, x: u64, y: u64, w: u64, s: str, style: terminal.Style) {
+    let sw: u64 = s.str_width()
+    let at: u64 = if sw < w { x + w - sw } else { x }
+    let _ = terminal.put_str_clipped(mut g, at, y, w, s, style)
+}
+
+priv fn put(mut g: terminal.Grid, x: u64, y: u64, w: u64, s: str, style: terminal.Style) -> u64 {
+    terminal.put_str_clipped(mut g, x, y, w, s, style)
+}
+
+priv fn repeat_char(mut g: terminal.Grid, x: u64, y: u64, count: u64, ch: std.text.Char, style: terminal.Style) {
+    for i in 0..count { terminal.put_char(mut g, x + i, y, ch, style) }
+}
+
+priv fn two_digits(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+pub fn now_line(t: Track) -> str {
+    if t.artist.len() > 0 && t.title.len() > 0 { "${t.artist} · ${t.title}" }
+    else if t.title.len() > 0 { t.title.clone() }
+    else { t.artist.clone() }
+}
+
+priv fn album_line(t: Track) -> str {
+    let s: str = ""
+    let first: bool = true
+    if t.album.len() > 0 { s.push(t.album); first = false }
+    if t.year.len() > 0 {
+        if !first { s.push(" · ") }
+        s.push(t.year)
+        first = false
+    }
+    if t.format.len() > 0 {
+        if !first { s.push(" · ") }
+        s.push(t.format)
+        first = false
+    }
+    let khz: str = khz_text(t.sample_rate)
+    if khz.len() > 0 {
+        if !first { s.push(" · ") }
+        s.push(khz)
+    }
+    s
+}
+
+priv fn viz_height(h: u64) -> u64 {
+    if h >= 36 { 6 } else if h >= 28 { 5 } else if h >= 22 { 3 } else if h >= 16 { 2 } else { 0 }
+}
+
+priv fn bar_level(g: u64, t: f64) -> f64 {
+    let gi: f64 = g.to_f64()
+    let a: f64 = 0.5 + 0.5 * (std.f64.sin(t * 2.1 + gi * 0.9))
+    let b: f64 = 0.5 + 0.5 * (std.f64.sin(t * 3.7 + gi * 1.7 + 1.3))
+    let c: f64 = 0.5 + 0.5 * (std.f64.sin(t * 1.3 + gi * 0.35 + 0.5))
+    let lvl: f64 = 0.12 + 0.88 * (a * 0.55 + b * 0.3 + c * 0.15)
+    if lvl > 1.0 { 1.0 } else if lvl < 0.04 { 0.04 } else { lvl }
+}
+
+priv fn eighth_char(rem: u64) -> std.text.Char {
+    match rem {
+        1 => std.text.Char(0x2581),
+        2 => std.text.Char(0x2582),
+        3 => std.text.Char(0x2583),
+        4 => std.text.Char(0x2584),
+        5 => std.text.Char(0x2585),
+        6 => std.text.Char(0x2586),
+        7 => std.text.Char(0x2587),
+        _ => std.text.Char(0x2588),
+    }
+}
+
+priv fn paint_viz(mut g: terminal.Grid, u: Ui, y0: u64, viz_h: u64) {
+    if viz_h == 0 { return }
+    let w: u64 = g.cols
+    let p: Palette = u.pal
+    let pl: Ground = plain()
+    let avail: u64 = if w > MARGIN * 2 { w - MARGIN * 2 } else { 1 }
+    let ngroups: u64 = (avail + 1) / 11
+    if ngroups < 1 { ngroups = 1 }
+    if ngroups > 24 { ngroups = 24 }
+    let bar_w: u64 = if avail / ngroups >= 11 { 10 } else if avail / ngroups >= 2 { avail / ngroups - 1 } else { 1 }
+    let stride: u64 = bar_w + 1
+    let t: f64 = u.anim_ms.to_f64() / 1000.0
+    let stopped: bool = u.p.state is .Stopped
+    let paused: bool = u.p.state is .Paused
+    let col: terminal.Color = if stopped { p.faint } else if paused { p.muted } else { p.accent }
+    let st: terminal.Style = ink(col, pl)
+    for r in 0..viz_h {
+        let y: u64 = y0 + r
+        for gi in 0..ngroups {
+            let x: u64 = MARGIN + gi * stride
+            if stopped {
+                if r == viz_h - 1 {
+                    for c in 0..bar_w { terminal.put_char(mut g, x + c, y, std.text.Char(0x2581), st) }
+                }
+            } else {
+                let lvl: f64 = bar_level(gi, t)
+                let height8: u64 = (lvl * (viz_h * 8).to_f64()).round().to_u64()
+                let above: u64 = (viz_h - 1 - r) * 8
+                if height8 > above {
+                    let rem: u64 = height8 - above
+                    if rem >= 8 {
+                        for c in 0..bar_w { terminal.put_char(mut g, x + c, y, std.text.Char(0x2588), st) }
+                    } else {
+                        let ch: std.text.Char = eighth_char(rem)
+                        for c in 0..bar_w { terminal.put_char(mut g, x + c, y, ch, st) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn paint_progress(mut g: terminal.Grid, u: Ui, y: u64) {
+    let w: u64 = g.cols
+    let p: Palette = u.pal
+    let pl: Ground = plain()
+    let x0: u64 = MARGIN
+    let bw: u64 = if w > MARGIN * 2 { w - MARGIN * 2 } else { 1 }
+    let dot: u64 = 0
+    if u.p.duration > 0.0 && u.p.time_pos > 0.0 {
+        let frac: f64 = u.p.time_pos / u.p.duration
+        let f: f64 = if frac > 1.0 { 1.0 } else if frac < 0.0 { 0.0 } else { frac }
+        dot = (f * (bw - 1).to_f64()).round().to_u64()
+        if dot >= bw { dot = bw - 1 }
+    }
+    let dim: terminal.Style = ink(p.faint, pl)
+    let lit: terminal.Style = ink(p.accent, pl)
+    let dot_style: terminal.Style = if u.p.state is .Stopped { ink(p.muted, pl) } else { ink_bold(p.accent, pl) }
+    for x in 0..bw {
+        if x == dot {
+            terminal.put_char(mut g, x0 + x, y, std.text.Char(0x25CF), dot_style)
+        } else if x < dot {
+            terminal.put_char(mut g, x0 + x, y, std.text.Char(0x2500), lit)
+        } else {
+            terminal.put_char(mut g, x0 + x, y, std.text.Char(0x2500), dim)
+        }
+    }
+}
+
+priv fn paint_playlist(mut g: terminal.Grid, u: Ui, x: u64, y_pl: u64, pl_w: u64, top: u64, max_rows: u64) {
+    let p: Palette = u.pal
+    let pl: Ground = plain()
+    let vis: Vec<u64> = ui_visible(u)
+    let count: str = if vis.len() == 0 { "0/0" } else { "${u.cursor + 1}/${vis.len()}" }
+    let cw: u64 = count.str_width()
+    let max_head: u64 = if pl_w > cw + 10 { pl_w - cw - 4 } else if pl_w > cw + 2 { pl_w - cw - 2 } else { 1 }
+    let raw_head: str = "── Playlist ── ${u.source} "
+    let head: str = if raw_head.str_width() > max_head { ui.tokens.fit(raw_head, max_head, ui.tokens.Cut.Right) } else { raw_head }
+    let hw: u64 = head.str_width()
+    let _ = put(mut g, x, y_pl, pl_w, head, ink(p.muted, pl))
+    if pl_w > hw + cw + 2 {
+        let fill: u64 = pl_w - hw - cw - 2
+        repeat_char(mut g, x + hw, y_pl, fill, std.text.Char(0x2501), ink(p.faint, pl))
+    }
+    right(mut g, x, y_pl, pl_w, count, ink(p.muted, pl))
+    if max_rows == 0 { return }
+    if u.p.tracks.len() == 0 {
+        let _ = put(mut g, x, top, pl_w, "no audio files found — pass a folder or file", ink(p.muted, pl))
+        return
+    }
+    if vis.len() == 0 {
+        let _ = put(mut g, x, top, pl_w, "nothing matches \"${u.filter}\"", ink(p.muted, pl))
+        return
+    }
+    let first: u64 = if u.cursor >= max_rows { u.cursor + 1 - max_rows } else { 0 }
+    for row in 0..max_rows {
+        let vi: u64 = first + row
+        if vi >= vis.len() { break }
+        let ti: u64 = vis[vi]
+        let t: Track = u.p.tracks[ti]
+        let y: u64 = top + row
+        let selected: bool = vi == u.cursor
+        let gr: Ground = if selected { sel_ground(p) } else { pl }
+        if selected {
+            terminal.clear_rect(mut g, terminal.rect(x, y, pl_w, 1), ink(p.text, gr))
+        }
+        let cursor_mark: str = if selected { "▸" } else { " " }
+        let _ = put(mut g, x, y, 1, cursor_mark, ink_bold(p.accent, gr))
+        let play_mark: str = if ti == u.p.current && !(u.p.state is .Stopped) {
+            if u.p.state is .Paused { "⏸" } else { "▶" }
+        } else { " " }
+        let play_style: terminal.Style = if u.p.state is .Paused { ink(p.warn, gr) } else { ink(p.good, gr) }
+        let _ = put(mut g, x + 1, y, 1, play_mark, play_style)
+        let num: u64 = if t.number > 0 { t.number } else { ti + 1 }
+        right(mut g, x + 3, y, 3, "${two_digits(num)}.", ink(p.muted, gr))
+        let dur_w: u64 = if t.duration > 0.0 && pl_w >= 30 { 5 } else { 0 }
+        let title_x: u64 = x + 7
+        let title_w: u64 = if pl_w > 7 + dur_w + 1 { pl_w - 7 - dur_w - 1 } else { 1 }
+        let with_artist: bool = pl_w >= 70 && t.artist.len() > 0
+        let label: str = if with_artist { "${t.title} · ${t.artist}" } else { t.title.clone() }
+        let title_style: terminal.Style = if selected { ink_bold(p.strong, gr) } else if ti == u.p.current { ink(p.accent, gr) } else { ink(p.text, gr) }
+        let fitted: str = ui.tokens.fit(label, title_w, ui.tokens.Cut.Right)
+        let _ = put(mut g, title_x, y, title_w, fitted, title_style)
+        if dur_w > 0 {
+            right(mut g, x + pl_w - dur_w, y, dur_w, format_time(t.duration.to_u64()), ink(p.muted, gr))
+        }
+    }
+}
+
+priv fn paint_sidebar(mut g: terminal.Grid, u: Ui, x: u64, y_pl: u64, sb_w: u64, bottom: u64) {
+    let p: Palette = u.pal
+    let pl: Ground = plain()
+    let head: str = "── Settings ──"
+    let _ = put(mut g, x, y_pl, sb_w, head, ink(p.muted, pl))
+    if y_pl + 1 < bottom {
+        let _ = put(mut g, x, y_pl + 1, 4, "SRC", ink(p.muted, pl))
+        let _ = put(mut g, x + 4, y_pl + 1, sb_w - 4, "local", ink(p.text, pl))
+    }
+    if y_pl + 2 < bottom {
+        let _ = put(mut g, x, y_pl + 2, 4, "VOL", ink(p.muted, pl))
+        let cells: u64 = 12
+        let filled: u64 = (u.p.volume * cells + 50) / 100
+        let bx: u64 = x + 4
+        for i in 0..cells {
+            let ch: std.text.Char = if i < filled { std.text.Char(0x2588) } else { std.text.Char(0x2591) }
+            terminal.put_char(mut g, bx + i, y_pl + 2, ch, if i < filled { ink(p.accent, pl) } else { ink(p.faint, pl) })
+        }
+        if sb_w > 4 + cells + 1 {
+            let vol_label: str = if u.p.muted { " MUTE" } else { " ${u.p.volume}%" }
+            let _ = put(mut g, bx + cells, y_pl + 2, sb_w - 4 - cells, vol_label, ink(if u.p.muted { p.warn } else { p.text }, pl))
+        }
+    }
+    if y_pl + 3 < bottom {
+        let _ = put(mut g, x, y_pl + 3, 4, "SHF", ink(p.muted, pl))
+        let sf: str = if u.p.shuffle { "On" } else { "Off" }
+        let _ = put(mut g, x + 4, y_pl + 3, sb_w - 4, sf, if u.p.shuffle { ink(p.good, pl) } else { ink(p.text, pl) })
+    }
+    if y_pl + 4 < bottom {
+        let _ = put(mut g, x, y_pl + 4, 4, "RPT", ink(p.muted, pl))
+        let rp: str = match u.p.repeat { .Off => "Off", .All => "All", .One => "One" }
+        let _ = put(mut g, x + 4, y_pl + 4, sb_w - 4, rp, if u.p.repeat is .Off { ink(p.text, pl) } else { ink(p.good, pl) })
+    }
+    if y_pl + 6 < bottom {
+        let _ = put(mut g, x, y_pl + 6, sb_w, "── Up next ──", ink(p.muted, pl))
+        let rows: u64 = if bottom > y_pl + 7 { bottom - (y_pl + 7) } else { 0 }
+        if rows > 0 {
+            let up: Vec<u64> = player_upcoming(u.p, rows)
+            for i in 0..up.len() {
+                let ti: u64 = up[i]
+                let t: Track = u.p.tracks[ti]
+                let y: u64 = y_pl + 7 + i
+                let num: u64 = if t.number > 0 { t.number } else { ti + 1 }
+                let _ = put(mut g, x, y, 3, two_digits(num), ink(p.muted, pl))
+                let fitted: str = ui.tokens.fit(t.title, sb_w - 4, ui.tokens.Cut.Right)
+                let _ = put(mut g, x + 4, y, sb_w - 4, fitted, ink(p.text, pl))
+            }
+        }
+    }
+}
+
+priv fn paint_footer(mut g: terminal.Grid, u: Ui, y: u64) {
+    let w: u64 = g.cols
+    let p: Palette = u.pal
+    let pl: Ground = plain()
+    let fw: u64 = if w > MARGIN * 2 { w - MARGIN * 2 } else { 1 }
+    if u.filtering {
+        let _ = put(mut g, MARGIN, y, fw, "/ ${u.filter}▏", ink_bold(p.accent, pl))
+        let hint: str = "Enter apply  Esc cancel"
+        right(mut g, MARGIN, y, fw, hint, ink(p.muted, pl))
+        return
+    }
+    if u.status.len() > 0 {
+        let st: terminal.Style = if u.status_bad { ink(p.bad, pl) } else { ink(p.text, pl) }
+        let _ = put(mut g, MARGIN, y, fw, u.status, st)
+        return
+    }
+    let hints: str = ""
+    if w >= 118 {
+        hints = "Space Play  Enter Play  j/k Move  > Next  < Prev  ←/→ Seek  +/- Vol  z Shuffle  r Repeat  / Filter  ? Help  q Quit"
+    } else if w >= 88 {
+        hints = "Space Play  Enter Play  j/k Move  > Next  < Prev  ←/→ Seek  +/- Vol  r Repeat  / Filter  ? Help  q Quit"
+    } else if w >= 64 {
+        hints = "Space  Enter  j/k  >/<  ←/→  +/-  z r / ? q"
+    } else {
+        hints = "Space j/k Enter / ? q"
+    }
+    let line: str = if u.filter.len() > 0 { "/${u.filter}  ${hints}" } else { hints }
+    let _ = put(mut g, MARGIN, y, fw, line, ink(p.muted, pl))
+}
+
+priv fn help_row(mut g: terminal.Grid, y: u64, h: u64, key: str, desc: str, p: Palette) {
+    if y >= h - 1 { return }
+    let pl: Ground = plain()
+    let _ = put(mut g, MARGIN + 2, y, 16, key, ink_bold(p.accent, pl))
+    let _ = put(mut g, MARGIN + 19, y, g.cols - MARGIN - 19, desc, ink(p.text, pl))
+}
+
+priv fn paint_help(mut g: terminal.Grid, u: Ui) {
+    let w: u64 = g.cols
+    let h: u64 = g.rows
+    let p: Palette = u.pal
+    let pl: Ground = plain()
+    let _ = put(mut g, MARGIN + 2, 1, w - MARGIN * 2, "B A M P  —  keys", ink_bold(p.accent, pl))
+    let y: u64 = 3
+    help_row(mut g, y, h, "Space", "play / pause", p); y += 1
+    help_row(mut g, y, h, "Enter", "play the selected track", p); y += 1
+    help_row(mut g, y, h, "j k  Up Down", "move through the list", p); y += 1
+    help_row(mut g, y, h, "g G  PgUp PgDn", "first / last, one page", p); y += 1
+    help_row(mut g, y, h, "> .   < ,", "next / previous track", p); y += 1
+    help_row(mut g, y, h, "Left Right", "seek 5 seconds (Shift: 30 seconds)", p); y += 1
+    help_row(mut g, y, h, "+ -", "volume up / down", p); y += 1
+    help_row(mut g, y, h, "m  \\", "mute / unmute", p); y += 1
+    help_row(mut g, y, h, "s", "stop", p); y += 1
+    help_row(mut g, y, h, "z", "shuffle on / off", p); y += 1
+    help_row(mut g, y, h, "r", "repeat: off → all → one", p); y += 1
+    help_row(mut g, y, h, "/", "filter the playlist", p); y += 1
+    help_row(mut g, y, h, "Esc", "clear the filter or message", p); y += 1
+    help_row(mut g, y, h, "?  q  Ctrl+C", "close help / quit", p)
+    if h >= 2 {
+        let _ = put(mut g, MARGIN + 2, h - 1, w - MARGIN * 2, "press any key to close", ink(p.muted, pl))
+    }
+}
+
+pub fn paint(mut g: terminal.Grid, u: Ui) {
+    let w: u64 = g.cols
+    let h: u64 = g.rows
+    if w < MIN_COLS || h < MIN_ROWS {
+        if w > 0 && h > 0 {
+            let p: Palette = u.pal
+            let _ = put(mut g, 0, 0, w, "bamp needs a bigger window (40x10)", ink(p.muted, plain()))
+        }
+        return
+    }
+    if u.help {
+        paint_help(mut g, u)
+        return
+    }
+    let p: Palette = u.pal
+    let pl: Ground = plain()
+    let _ = put(mut g, MARGIN, 1, w - MARGIN * 2, "B A M P", ink_bold(p.accent, pl))
+    right(mut g, MARGIN, 1, w - MARGIN * 2, "[Playlist]", ink(p.muted, pl))
+
+    let has_track: bool = u.p.tracks.len() > 0
+    let inner_w: u64 = w - MARGIN * 2
+    if has_track {
+        let t: Track = u.p.tracks[u.p.current]
+        let (state_text, state_style): (str, terminal.Style) = match u.p.state {
+            .Stopped => ("■ Stopped", ink(p.faint, pl)),
+            .Playing => ("▶ Playing", ink_bold(p.good, pl)),
+            .Paused => ("⏸ Paused", ink_bold(p.warn, pl)),
+        }
+        let sw: u64 = state_text.str_width()
+        let name_w: u64 = if inner_w > sw + 4 { inner_w - sw - 4 } else { 0 }
+        if name_w > 0 {
+            let label: str = ui.tokens.fit("♫ ${now_line(t)}", name_w, ui.tokens.Cut.Right)
+            let _ = put(mut g, MARGIN, 2, name_w, label, ink_bold(p.strong, pl))
+        }
+        right(mut g, MARGIN, 2, inner_w, state_text, state_style)
+        let dur: str = if u.p.duration > 0.0 { time_of_seconds(u.p.duration) } else { "--:--" }
+        let times: str = "${time_of_seconds(u.p.time_pos)} / ${dur}"
+        let tw: u64 = times.str_width()
+        let album_w: u64 = if inner_w > tw + 4 { inner_w - tw - 4 } else { 0 }
+        if album_w > 0 {
+            let alb: str = ui.tokens.fit(album_line(t), album_w, ui.tokens.Cut.Right)
+            let _ = put(mut g, MARGIN + 2, 3, album_w, alb, ink(p.muted, pl))
+        }
+        right(mut g, MARGIN, 3, inner_w, times, ink(p.muted, pl))
+    } else {
+        let _ = put(mut g, MARGIN, 2, inner_w, "♫ nothing loaded", ink(p.muted, pl))
+        right(mut g, MARGIN, 2, inner_w, "■ Stopped", ink(p.faint, pl))
+    }
+
+    let viz_h: u64 = viz_height(h);
+    paint_viz(mut g, u, 5, viz_h)
+    let y_prog: u64 = 5 + viz_h
+    if y_prog < h - 1 { paint_progress(mut g, u, y_prog) }
+    let y_pl: u64 = y_prog + 1
+    if y_pl >= h - 1 { return }
+    let sidebar: bool = w >= 96
+    let sb_w: u64 = 30
+    let gap: u64 = 3
+    let pl_w: u64 = if sidebar { w - MARGIN * 2 - sb_w - gap } else { w - MARGIN * 2 }
+    let top: u64 = y_pl + 1
+    let bottom: u64 = h - 1
+    let max_rows: u64 = if bottom > top { bottom - top } else { 0 }
+    paint_playlist(mut g, u, MARGIN, y_pl, pl_w, top, max_rows)
+    if sidebar {
+        paint_sidebar(mut g, u, w - MARGIN - sb_w, y_pl, sb_w, bottom)
+    }
+    paint_footer(mut g, u, h - 1)
+}
