@@ -12,7 +12,11 @@ time of day, manual mood wheel) and writes a small state that drives:
   happen every ~10 minutes during transitions, and not at all at steady midday/night.
 - **Mood-modulated theme** — `theme-engine.py` applies the same state to the active palette
   (warmth, saturation, lightness, accent shift) while preserving contrast floors and the
-  light/dark mode you chose.
+  light/dark mode you chose. Contexts now rotate the accent across the whole hue wheel —
+  deep-work and browsing land in teal/cyan, gaming and night in blue/indigo, listening in
+  violet, idle in sea-green, build in amber/gold, and general in sky-blue — and the ground
+  and surface pick up a subtle tint from that state accent. Album-art tinting is now a light
+  accent/surface kiss so a warm cover does not drag the whole desktop back into red.
 - **Steady context transitions** — focus changes do not immediately rewrite the theme. Deep
   work accumulates 45 seconds of cumulative code/terminal credit before it is entered, and
   once there it survives quick browser or desktop detours (35 seconds away from deep work,

@@ -61,11 +61,15 @@ typedef struct {
     GLint u_seed;
     GLint u_ripple_alpha;
     GLint u_ripple_radius;
+    GLint u_ripple_center;
     GLint u_pointer;
     GLint u_pointer_glow;
     GLint u_tex;
     float ripple_alpha;
     float ripple_radius;
+    float ripple_rx;
+    float ripple_ry;
+    uint64_t rng;
     float cur_px;
     float cur_py;
     float tgt_px;
@@ -124,6 +128,7 @@ static const char *FS_LIQUID =
     "uniform float u_seed;\n"
     "uniform float u_ripple_alpha;\n"
     "uniform float u_ripple_radius;\n"
+    "uniform vec2 u_ripple_center;\n"
     "uniform vec2 u_pointer;\n"
     "uniform float u_pointer_glow;\n"
     "float hash21(vec2 p) {\n"
@@ -176,7 +181,7 @@ static const char *FS_LIQUID =
     "  float sheen = pow(clamp(1.0 - abs(0.5 - fract(h * 1.55 + 0.065 * t)) * 2.0, 0.0, 1.0), 5.0);\n"
     "  col += u_accent_text * sheen * (0.055 + 0.070 * u_pulse);\n"
     "  col += u_accent * smoothstep(0.56, 1.0, r.x) * (0.045 + 0.060 * u_energy);\n"
-    "  vec2 rp = p - vec2((fract(u_seed * 0.0173) - 0.5) * aspect * 1.1, (fract(u_seed * 0.0311) - 0.5) * 0.55);\n"
+    "  vec2 rp = p - (u_ripple_center - 0.5) * vec2(aspect, 1.0) * 2.0;\n"
     "  float rr = length(rp);\n"
     "  float ring = smoothstep(0.065, 0.0, abs(rr - u_ripple_radius));\n"
     "  col += u_accent_text * ring * u_ripple_alpha * 0.45;\n"
@@ -276,6 +281,7 @@ static void init_gl(InkField *f) {
     f->u_seed = glGetUniformLocation(f->program_liquid, "u_seed");
     f->u_ripple_alpha = glGetUniformLocation(f->program_liquid, "u_ripple_alpha");
     f->u_ripple_radius = glGetUniformLocation(f->program_liquid, "u_ripple_radius");
+    f->u_ripple_center = glGetUniformLocation(f->program_liquid, "u_ripple_center");
     f->u_pointer = glGetUniformLocation(f->program_liquid, "u_pointer");
     f->u_pointer_glow = glGetUniformLocation(f->program_liquid, "u_pointer_glow");
     glUseProgram(f->program_blit);
@@ -503,6 +509,7 @@ static int render_frame(InkField *f) {
     glUniform1f(f->u_seed, f->cur_seed);
     glUniform1f(f->u_ripple_alpha, f->ripple_alpha);
     glUniform1f(f->u_ripple_radius, f->ripple_radius);
+    glUniform2f(f->u_ripple_center, f->ripple_rx, f->ripple_ry);
     glUniform2f(f->u_pointer, f->cur_px, f->cur_py);
     glUniform1f(f->u_pointer_glow, f->pointer_glow);
     glBindVertexArray(f->vao);
@@ -627,6 +634,10 @@ void *bw_create(void) {
     f->seed_locked = 0;
     f->ripple_alpha = 0.0f;
     f->ripple_radius = 0.05f;
+    f->ripple_rx = 0.5f;
+    f->ripple_ry = 0.5f;
+    f->rng = 0x9E3779B97F4A7C15ULL ^ (uint64_t)now_us();
+    if (f->rng == 0) f->rng = 0x9E3779B97F4A7C15ULL;
     f->cur_px = 0.5f;
     f->cur_py = 0.5f;
     f->tgt_px = 0.5f;
@@ -723,6 +734,19 @@ void bw_pulse(void *handle, float strength) {
     if (strength < 0.0f) strength = 0.0f;
     if (strength > 1.0f) strength = 1.0f;
     f->ripple_radius = 0.04f;
+    uint64_t x = f->rng;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    f->rng = x;
+    double u1 = (double)((x >> 11) & 0xFFFFFFu) / 16777215.0;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    f->rng = x;
+    double u2 = (double)((x >> 11) & 0xFFFFFFu) / 16777215.0;
+    f->ripple_rx = (float)(0.14 + 0.72 * u1);
+    f->ripple_ry = (float)(0.14 + 0.72 * u2);
     if (strength > f->ripple_alpha) f->ripple_alpha = strength;
 }
 

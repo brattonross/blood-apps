@@ -18,6 +18,8 @@ flow through without restarting the surface.
 - **Sound ripples** — `bchime` writes the last cue to `~/.cache/bchime/last`;
   `binkfield` reads new events and expands a ring from the field, weighted by
   cue importance (`success`/`commit` strongest, workspace/window cues smallest).
+  Each pulse picks a fresh random point in the field (14–86% of the surface),
+  so repeated cues never stack on the same spot.
 - **Reduced motion** — when `~/.config/theme/reduced-motion` is `on` (toggled by
   `SUPER + SHIFT + F`), the surface stops its clock, drops pointer caustics and
   ripples, and only redraws when palette or Attunement state changes. CPU drops
