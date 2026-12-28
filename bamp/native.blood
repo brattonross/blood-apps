@@ -12,6 +12,7 @@ pub enum MpvEventKind {
     EndFileEof,
     EndFileError,
     EndFileOther,
+    Spectrum,
 }
 
 pub struct MpvEvent {
@@ -24,6 +25,7 @@ pub struct MpvEvent {
     year: str = "",
     sample_rate: u64 = 0,
     error: str = "",
+    levels: [f64; 24] = [0.0; 24],
 }
 
 
@@ -46,6 +48,7 @@ pub struct Native {
     alive: bool = true,
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
     pending: Vec<MpvEvent> = [],
+    analyzer: Analyzer = analyzer_empty(),
 }
 
 priv fn ev_kind(kind: MpvEventKind) -> MpvEvent {
@@ -82,6 +85,13 @@ priv fn ev_error(msg: str) -> MpvEvent {
     e
 }
 
+priv fn ev_spectrum(levels: [f64; 24]) -> MpvEvent {
+    let e: MpvEvent = MpvEvent {}
+    e.kind = .Spectrum
+    e.levels = levels
+    e
+}
+
 priv fn close_sink(mut n: Native) needs { AlsaShim } {
     match n.sink {
         .Some(s) => {
@@ -113,6 +123,7 @@ pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim } {
     n.paused = false
     n.ended = true
     n.last_pos_cs = -1i64
+    n.analyzer = analyzer_empty()
     let opened: Result<flac.FileDecoder, flac.Error> = try { .Ok(flac.FileDecoder.open(path)?) } catch { e => .Err(e) }
     let decoder: flac.FileDecoder = match opened {
         .Ok(d) => d,
@@ -151,8 +162,10 @@ pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim } {
     n.base_frame = 0u64
     n.stream_done = false
     n.ended = false
+    n.analyzer = analyzer_new(fmt)
     n.pending.push(ev_duration(secs))
     n.pending.push(ev_audio(rate))
+    n.pending.push(ev_spectrum(analyzer_levels(n.analyzer)))
     n.last_pos_cs = -1i64
 }
 
@@ -172,6 +185,7 @@ pub fn native_stop(mut n: Native) needs { std.sys.Fs, AlsaShim } {
     n.ended = true
     n.paused = false
     n.last_pos_cs = -1i64
+    n.analyzer = analyzer_empty()
 }
 
 pub fn native_set_volume(mut n: Native, volume: u64) {
@@ -193,6 +207,8 @@ pub fn native_seek(mut n: Native, secs: f64) needs { std.sys.Fs, AlsaShim } {
     n.stream_done = false
     n.ended = false
     n.last_pos_cs = -1i64
+    analyzer_reset(mut n.analyzer)
+    n.pending.push(ev_spectrum(analyzer_levels(n.analyzer)))
     let sink: Option<Sink> = n.sink
     match sink {
         .Some(s) => Sink.flush(s),
@@ -289,7 +305,8 @@ priv fn native_pump(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, A
         let bytes: u64 = frames * fb
         let start: u64 = n.pending_pos
         let end: u64 = start + bytes
-        let outcome: WriteOutcome = if n.volume >= 100u64 {
+        let gains: bool = n.volume < 100u64
+        let outcome: WriteOutcome = if !gains {
             Sink.try_write(sink, n.pending_pcm.view_of()[start..end])
         } else {
             n.scratch.clear()
@@ -300,6 +317,18 @@ priv fn native_pump(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, A
         }
         match outcome {
             .Wrote(written) => {
+                if written > 0u64 {
+                    let computed: bool = if gains {
+                        let played: [u8] = n.scratch.view_of()[0..written]
+                        analyzer_feed(mut n.analyzer, played)
+                    } else {
+                        let played: [u8] = n.pending_pcm.view_of()[start..start + written]
+                        analyzer_feed(mut n.analyzer, played)
+                    }
+                    if computed {
+                        out.push(ev_spectrum(analyzer_levels(n.analyzer)))
+                    }
+                }
                 n.pending_pos += written
                 n.written_bytes += written
                 if written < bytes { break }
@@ -365,4 +394,5 @@ pub fn native_close(mut n: Native) needs { std.sys.Fs, AlsaShim } {
     n.base_frame = 0u64
     n.stream_done = true
     n.pending.clear()
+    n.analyzer = analyzer_empty()
 }

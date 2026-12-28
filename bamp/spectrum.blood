@@ -1,0 +1,220 @@
+namespace bamp
+
+pub const SPECTRUM_BANDS: u64 = 24u64
+
+pub struct Analyzer {
+    rate: u64 = 0u64,
+    channels: u64 = 0u64,
+    sample_bytes: u64 = 0u64,
+    frame_bytes: u64 = 0u64,
+    fft_n: u64 = 0u64,
+    samples: Vec<f32> = [],
+    re: Vec<f32> = [],
+    im: Vec<f32> = [],
+    window: Vec<f32> = [],
+    edges: Vec<u64> = [],
+    levels: [f64; 24] = [0.0; 24],
+}
+
+pub fn analyzer_empty() -> Analyzer {
+    Analyzer {}
+}
+
+pub fn analyzer_new(format: flac.Format) -> Analyzer {
+    let rate: u64 = format.sample_rate.to_u64()
+    let channels: u64 = format.channels.to_u64()
+    let bits: u64 = format.bits_per_sample.to_u64()
+    if rate == 0u64 || channels == 0u64 || channels > 2u64 || (bits != 16u64 && bits != 24u64) {
+        return Analyzer {}
+    }
+    let fft_n: u64 = if rate <= 24_000u64 {
+        512u64
+    } else if rate <= 48_000u64 {
+        1024u64
+    } else if rate <= 96_000u64 {
+        2048u64
+    } else {
+        4096u64
+    }
+    let sample_bytes: u64 = bits / 8u64
+    let frame_bytes: u64 = channels * sample_bytes
+    Analyzer {
+        rate,
+        channels,
+        sample_bytes,
+        frame_bytes,
+        fft_n,
+        samples: Vec.with_capacity(fft_n * 2u64),
+        re: Vec.filled(fft_n, 0.0f32),
+        im: Vec.filled(fft_n, 0.0f32),
+        window: hann_window(fft_n),
+        edges: band_edges(rate, SPECTRUM_BANDS, fft_n),
+        levels: [0.0; 24],
+    }
+}
+
+pub fn analyzer_reset(mut a: Analyzer) {
+    a.samples.clear()
+    for i in 0..24u64 { a.levels[i] = 0.0 }
+}
+
+pub fn analyzer_levels(a: Analyzer) -> [f64; 24] {
+    a.levels
+}
+
+pub fn hann_window(n: u64) -> Vec<f32> {
+    let win: Vec<f32> = Vec.filled(n, 0.0f32)
+    if n == 0u64 { return win }
+    let two_pi: f64 = 2.0 * std.f64.PI
+    for i in 0..n {
+        let x: f64 = two_pi * i.to_f64() / n.to_f64()
+        win[i] = (0.5 - 0.5 * std.f64.cos(x)).to_f32()
+    }
+    win
+}
+
+pub fn band_edges(rate: u64, bands: u64, fft_n: u64) -> Vec<u64> {
+    let edges: Vec<u64> = Vec.with_capacity(bands + 1u64)
+    let fmin: f64 = 40.0
+    let fmax_raw: f64 = rate.to_f64() / 2.0
+    let fmax: f64 = if fmax_raw > 16_000.0 { 16_000.0 } else { fmax_raw }
+    let top: f64 = if fmax <= fmin { fmin * 1.01 } else { fmax }
+    let ratio: f64 = (top / fmin).pow(1.0 / bands.to_f64())
+    let max_bin: u64 = fft_n / 2u64
+    let b: u64 = 0u64
+    while b <= bands {
+        let f: f64 = fmin * ratio.pow(b.to_f64())
+        let bin: u64 = (f * fft_n.to_f64() / rate.to_f64()).floor().to_u64()
+        let v: u64 = if bin < 1u64 { 1u64 } else if bin > max_bin { max_bin } else { bin }
+        if edges.len() > 0u64 {
+            let last: u64 = edges[edges.len() - 1u64]
+            if v <= last {
+                v = if last < max_bin { last + 1u64 } else { max_bin }
+            }
+        }
+        edges.push(v)
+        b += 1u64
+    }
+    edges
+}
+
+priv fn fft_shape_ok(n: u64, re_len: u64, im_len: u64) -> bool {
+    n != 0u64 && (n & (n - 1u64)) == 0u64 && re_len >= n && im_len >= n
+}
+
+priv fn next_bitrev(j_in: u64, n: u64) -> u64 {
+    let j: u64 = j_in
+    let bit: u64 = n >> 1
+    while (j & bit) != 0u64 {
+        j = j ^ bit
+        bit = bit >> 1
+    }
+    j ^ bit
+}
+
+pub fn fft_radix2(mut re: Vec<f32>, mut im: Vec<f32>, n: u64) {
+    if n <= 1u64 || !fft_shape_ok(n, re.len(), im.len()) { return }
+    let j: u64 = 0u64
+    for i in 1..n {
+        j = next_bitrev(j, n)
+        if i < j {
+            let tr: f32 = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti: f32 = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let two_pi: f64 = 2.0 * std.f64.PI
+    let len: u64 = 2u64
+    while len <= n {
+        let half: u64 = len >> 1
+        for k in 0..half {
+            let angle: f64 = -two_pi * k.to_f64() / len.to_f64()
+            let wr: f32 = std.f64.cos(angle).to_f32()
+            let wi: f32 = std.f64.sin(angle).to_f32()
+            let base: u64 = 0u64
+            while base < n {
+                let i0: u64 = base + k
+                let i1: u64 = i0 + half
+                let r0: f32 = re[i0]
+                let m0: f32 = im[i0]
+                let r1: f32 = re[i1]
+                let m1: f32 = im[i1]
+                let tr: f32 = wr * r1 - wi * m1
+                let ti: f32 = wr * m1 + wi * r1
+                re[i0] = r0 + tr
+                im[i0] = m0 + ti
+                re[i1] = r0 - tr
+                im[i1] = m0 - ti
+                base += len
+            }
+        }
+        len = len << 1
+    }
+}
+
+pub fn compute_bands(re: [f32], im: [f32], edges: [u64], fft_n: u64) -> [f64; 24] {
+    let out: [f64; 24] = [0.0; 24]
+    if edges.len() < 2u64 || fft_n == 0u64 || re.len() < fft_n || im.len() < fft_n { return out }
+    let bands: u64 = edges.len() - 1u64
+    if bands > 24u64 { return out }
+    let max_bin: u64 = fft_n / 2u64
+    let norm: f32 = 4.0f32 / fft_n.to_f32()
+    let gain: f32 = 1.6f32
+    let b: u64 = 0u64
+    while b < bands {
+        let lo: u64 = edges[b]
+        let hi_raw: u64 = edges[b + 1u64]
+        let hi: u64 = if hi_raw > max_bin { max_bin } else { hi_raw }
+        let peak: f32 = 0.0f32
+        let k: u64 = lo
+        while k < hi && k < max_bin {
+            let m2: f32 = re[k] * re[k] + im[k] * im[k]
+            if m2 > peak { peak = m2 }
+            k += 1u64
+        }
+        let amp: f32 = std.f32.sqrt(peak) * norm * gain
+        let clamped: f32 = if amp < 0.0f32 { 0.0f32 } else if amp > 1.0f32 { 1.0f32 } else { amp }
+        out[b] = std.f32.sqrt(clamped).to_f64()
+        b += 1u64
+    }
+    out
+}
+
+pub fn analyzer_feed(mut a: Analyzer, pcm: [u8]) -> bool {
+    if a.fft_n == 0u64 || a.frame_bytes == 0u64 || pcm.len % a.frame_bytes != 0u64 { return false }
+    let frames: u64 = pcm.len / a.frame_bytes
+    let data: [u8] = pcm
+    for f in 0..frames {
+        let base: u64 = f * a.frame_bytes
+        let sum: f32 = 0.0f32
+        for c in 0..a.channels {
+            let at: u64 = base + c * a.sample_bytes
+            let s: f32 = if a.sample_bytes == 2u64 {
+                std.bytes.load_i16_le(data, at).to_f32() / 32768.0f32
+            } else {
+                std.bytes.load_i24_le(data, at).to_f32() / 8388608.0f32
+            }
+            sum += s
+        }
+        a.samples.push(sum / a.channels.to_f32())
+    }
+    if a.samples.len() < a.fft_n { return false }
+    let n: u64 = a.fft_n
+    let start: u64 = a.samples.len() - n
+    for i in 0..n {
+        a.re[i] = a.samples[start + i] * a.window[i]
+        a.im[i] = 0.0f32
+    }
+    fft_radix2(mut a.re, mut a.im, n)
+    let raw: [f64; 24] = compute_bands(a.re.view_of(), a.im.view_of(), a.edges.view_of(), n)
+    for b in 0..24u64 {
+        let decayed: f64 = a.levels[b] * 0.86
+        let next: f64 = raw[b]
+        a.levels[b] = if next > decayed { next } else { decayed }
+    }
+    a.samples.clear()
+    true
+}

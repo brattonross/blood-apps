@@ -117,6 +117,29 @@ test "native streams a multi-frame FLAC to end on null" {
     }
 }
 
+test "native emits spectrum events with live levels while decoding" {
+    provide { std.sys.MemFs, AlsaShim } {
+        std.sys.Fs.write("/tone.flac", stereo_flac(10_000u64))?
+        let n: Native = Native { device: "null", volume: 100u64 }
+        native_load(mut n, "/tone.flac")
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        let saw_spectrum: bool = false
+        let peak: f64 = 0.0
+        for e in events {
+            if e.kind is .Spectrum {
+                saw_spectrum = true
+                for i in 0..24u64 {
+                    if e.levels[i] > peak { peak = e.levels[i] }
+                }
+            }
+        }
+        assert saw_spectrum
+        assert peak > 0.01
+        native_close(mut n)
+    }
+}
+
 test "native seek starts inside a decoded frame at the target sample" {
     provide { std.sys.MemFs, AlsaShim } {
         let stream: Vec<u8> = stereo_flac(10_000u64)

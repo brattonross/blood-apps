@@ -105,6 +105,7 @@ pub struct Ui {
     height: u64 = 40,
     pal: Palette,
     anim_ms: u64 = 0,
+    levels: [f64; 24] = [0.0; 24],
 }
 
 pub fn ui_new(move p: Player, source: str, pal: Palette) -> Ui {
@@ -123,6 +124,10 @@ pub fn ui_resize(mut u: Ui, cols: u64, rows: u64) {
 
 pub fn ui_tick(mut u: Ui, dt_ms: u64) {
     if u.p.state is .Playing { u.anim_ms += dt_ms }
+}
+
+pub fn ui_apply_levels(mut u: Ui, levels: [f64; 24]) {
+    u.levels = levels
 }
 
 pub fn ui_contains_ci(hay: str, needle: str) -> bool {
@@ -364,13 +369,17 @@ priv fn viz_height(h: u64) -> u64 {
     if h >= 36 { 6 } else if h >= 28 { 5 } else if h >= 22 { 3 } else if h >= 16 { 2 } else { 0 }
 }
 
-priv fn bar_level(g: u64, t: f64) -> f64 {
-    let gi: f64 = g.to_f64()
-    let a: f64 = 0.5 + 0.5 * (std.f64.sin(t * 2.1 + gi * 0.9))
-    let b: f64 = 0.5 + 0.5 * (std.f64.sin(t * 3.7 + gi * 1.7 + 1.3))
-    let c: f64 = 0.5 + 0.5 * (std.f64.sin(t * 1.3 + gi * 0.35 + 0.5))
-    let lvl: f64 = 0.12 + 0.88 * (a * 0.55 + b * 0.3 + c * 0.15)
-    if lvl > 1.0 { 1.0 } else if lvl < 0.04 { 0.04 } else { lvl }
+priv fn group_level(u: Ui, gi: u64, ngroups: u64) -> f64 {
+    let lo: u64 = gi * SPECTRUM_BANDS / ngroups
+    let hi_raw: u64 = (gi + 1u64) * SPECTRUM_BANDS / ngroups
+    let hi: u64 = if hi_raw <= lo { lo + 1u64 } else if hi_raw > SPECTRUM_BANDS { SPECTRUM_BANDS } else { hi_raw }
+    let lvl: f64 = 0.0
+    let b: u64 = lo
+    while b < hi && b < SPECTRUM_BANDS {
+        if u.levels[b] > lvl { lvl = u.levels[b] }
+        b += 1u64
+    }
+    lvl
 }
 
 priv fn eighth_char(rem: u64) -> std.text.Char {
@@ -397,7 +406,6 @@ priv fn paint_viz(mut g: terminal.Grid, u: Ui, y0: u64, viz_h: u64) {
     if ngroups > 24 { ngroups = 24 }
     let bar_w: u64 = if avail / ngroups >= 11 { 10 } else if avail / ngroups >= 2 { avail / ngroups - 1 } else { 1 }
     let stride: u64 = bar_w + 1
-    let t: f64 = u.anim_ms.to_f64() / 1000.0
     let stopped: bool = u.p.state is .Stopped
     let paused: bool = u.p.state is .Paused
     let col: terminal.Color = if stopped { p.faint } else if paused { p.muted } else { p.accent }
@@ -411,7 +419,7 @@ priv fn paint_viz(mut g: terminal.Grid, u: Ui, y0: u64, viz_h: u64) {
                     for c in 0..bar_w { terminal.put_char(mut g, x + c, y, std.text.Char(0x2581), st) }
                 }
             } else {
-                let lvl: f64 = bar_level(gi, t)
+                let lvl: f64 = group_level(u, gi, ngroups)
                 let height8: u64 = (lvl * (viz_h * 8).to_f64()).round().to_u64()
                 let above: u64 = (viz_h - 1 - r) * 8
                 if height8 > above {
@@ -645,7 +653,6 @@ pub fn paint(mut g: terminal.Grid, u: Ui) {
     }
     let p: Palette = u.pal
     let pl: Ground = plain()
-    let _ = put(mut g, MARGIN, 1, w - MARGIN * 2, "B A M P", ink_bold(p.accent, pl))
     right(mut g, MARGIN, 1, w - MARGIN * 2, "[Playlist]", ink(p.muted, pl))
 
     let has_track: bool = u.p.tracks.len() > 0

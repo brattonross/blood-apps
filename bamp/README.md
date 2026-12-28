@@ -62,9 +62,10 @@ blood build -o bamp
   Vorbis comments (title, artist, album, year, track number, duration, sample
   rate), Vorbis comments in OGG/Opus, and ID3v2.3/v2.4 text frames in MP3.
   Missing titles and track numbers fall back to the filename.
-- Shows a cliamp-style now-playing header with album/format/time, an animated
-  bar visualizer, a progress bar, a scrollable playlist with filter, and a
-  sidebar with source, volume, shuffle, repeat and the upcoming queue.
+- Shows a cliamp-style now-playing header with album/format/time, a live
+  spectrum bar visualizer driven by the playing audio, a progress bar, a
+  scrollable playlist with filter, and a sidebar with source, volume, shuffle,
+  repeat and the upcoming queue.
 - Streams FLAC frames from disk through an incremental decoder and feeds a
   non-blocking ALSA PCM sink from the UI loop; only the current metadata, read
   window and decoded frame stay in memory, not the whole file or PCM buffer.

@@ -212,6 +212,7 @@ priv fn handle_mpv_events(mut native: Native, mut ui: Ui, mpv_events: [MpvEvent]
             .Pause => player_apply_pause(mut ui.p, me.flag),
             .Metadata => player_apply_metadata(mut ui.p, Tags { artist: me.artist.clone(), title: me.title.clone(), album: me.album.clone(), year: me.year.clone() }, 0u64),
             .AudioParams => player_apply_metadata(mut ui.p, Tags {}, me.sample_rate),
+            .Spectrum => ui_apply_levels(mut ui, me.levels),
             .EndFileEof => {
                 let e: Effect = player_track_end(mut ui.p)
                 apply_effect(mut native, ui, e)

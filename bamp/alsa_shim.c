@@ -163,6 +163,12 @@ int64_t bplay_pcm_try_write(void *handle, const unsigned char *data, size_t len,
 int64_t bplay_pcm_delay_frames(void *handle) {
     if (handle == NULL) return -1;
     BplayPcm *h = handle;
+    snd_pcm_state_t state = snd_pcm_state(h->pcm);
+    if (state == SND_PCM_STATE_XRUN || state == SND_PCM_STATE_SUSPENDED ||
+        state == SND_PCM_STATE_DISCONNECTED || state == SND_PCM_STATE_SETUP ||
+        state == SND_PCM_STATE_PREPARED) {
+        return 0;
+    }
     snd_pcm_sframes_t delay = 0;
     int rc = snd_pcm_delay(h->pcm, &delay);
     if (rc < 0) return -1;

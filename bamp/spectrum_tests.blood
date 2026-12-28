@@ -1,0 +1,81 @@
+namespace bamp
+
+priv fn spx_tone_pcm(rate: f64, hz: f64, frames: u64) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(frames * 4u64)
+    let two_pi: f64 = 2.0 * std.f64.PI
+    for i in 0..frames {
+        let s: f32 = (std.f64.sin(two_pi * hz * i.to_f64() / rate) * 0.4).to_f32()
+        let v: i16 = (s * 32767.0f32).to_i16()
+        out.push_u16_le(v.to_u16())
+        out.push_u16_le(v.to_u16())
+    }
+    out.into_vec()
+}
+
+test "band edges are monotonic and stay within the fft bins" {
+    let edges: Vec<u64> = band_edges(44100u64, SPECTRUM_BANDS, 1024u64)
+    assert edges.len() == SPECTRUM_BANDS + 1u64
+    assert edges[0] >= 1u64
+    for i in 1..edges.len() {
+        assert edges[i] > edges[i - 1u64]
+        assert edges[i] <= 512u64
+    }
+}
+
+test "silence leaves every spectrum band at zero" {
+    let edges: Vec<u64> = band_edges(44100u64, SPECTRUM_BANDS, 1024u64)
+    let re: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    let im: Vec<f32> = Vec.filled(1024u64, 0.0f32)
+    let levels: [f64; 24] = compute_bands(re.view_of(), im.view_of(), edges.view_of(), 1024u64)
+    for i in 0..24u64 { assert levels[i] == 0.0 }
+}
+
+test "a tone lights the band that covers its frequency" {
+    let rate: f64 = 44100.0
+    let hz: f64 = 1000.0
+    let edges: Vec<u64> = band_edges(44100u64, SPECTRUM_BANDS, 1024u64)
+    let win: Vec<f32> = hann_window(1024u64)
+    let re: Vec<f32> = []
+    let im: Vec<f32> = []
+    let two_pi: f64 = 2.0 * std.f64.PI
+    for i in 0..1024u64 {
+        let s: f32 = (std.f64.sin(two_pi * hz * i.to_f64() / rate) * 0.4).to_f32()
+        re.push(s * win[i])
+        im.push(0.0f32)
+    }
+    fft_radix2(mut re, mut im, 1024u64)
+    let levels: [f64; 24] = compute_bands(re.view_of(), im.view_of(), edges.view_of(), 1024u64)
+    let bin: u64 = (hz * 1024.0 / rate).floor().to_u64()
+    let want: u64 = 0u64
+    for b in 0..SPECTRUM_BANDS {
+        if edges[b] <= bin && bin < edges[b + 1u64] { want = b }
+    }
+    let best: f64 = 0.0
+    let best_idx: u64 = 0u64
+    for b in 0..SPECTRUM_BANDS {
+        if levels[b] > best {
+            best = levels[b]
+            best_idx = b
+        }
+    }
+    assert best_idx == want
+    assert best > 0.2
+}
+
+test "analyzer turns fed pcm into levels and decays back to silence" {
+    let fmt: flac.Format = flac.Format { sample_rate: 44100u32, channels: 2u8, bits_per_sample: 16u8 }
+    let a: Analyzer = analyzer_new(fmt)
+    let pcm: Vec<u8> = spx_tone_pcm(44100.0, 440.0, 2048u64)
+    let computed: bool = analyzer_feed(mut a, pcm.view_of())
+    assert computed
+    let levels: [f64; 24] = analyzer_levels(a)
+    let peak: f64 = 0.0
+    for i in 0..24u64 {
+        if levels[i] > peak { peak = levels[i] }
+    }
+    assert peak > 0.1
+    let silent: Vec<u8> = Vec.filled(2048u64 * 4u64, 0u8)
+    let _ = analyzer_feed(mut a, silent.view_of())
+    let after: [f64; 24] = analyzer_levels(a)
+    for i in 0..24u64 { assert after[i] <= levels[i] }
+}

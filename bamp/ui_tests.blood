@@ -180,7 +180,7 @@ test "the main frame shows the player, playlist, sidebar and hints" {
     let g: terminal.Grid = terminal.new_grid(120, 40)
     paint(mut g, u)
     let all: str = uit_all_text(g)
-    assert uit_screen_row(g, 1).contains("B A M P")
+    assert !all.contains("B A M P")
     assert uit_screen_row(g, 1).contains("[Playlist]")
     assert uit_screen_row(g, 2).contains("♫ The Band · First Light")
     assert uit_screen_row(g, 2).contains("■ Stopped")
@@ -203,6 +203,22 @@ test "the main frame shows the player, playlist, sidebar and hints" {
     paint(mut g2, u)
     assert uit_screen_row(g2, 2).contains("▶ Playing")
     assert uit_screen_row(g2, 13).contains("▸▶")
+}
+
+test "visualizer bars follow the applied audio levels" {
+    let u: Ui = uit_test_ui()
+    let _ = ui_on_event(mut u, uit_key(' '))
+    let quiet: [f64; 24] = [0.0; 24]
+    ui_apply_levels(mut u, quiet)
+    let gq: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut gq, u)
+    assert !uit_screen_row(gq, 5).contains("█")
+    let loud: [f64; 24] = [1.0; 24]
+    ui_apply_levels(mut u, loud)
+    let gl: terminal.Grid = terminal.new_grid(120, 40)
+    paint(mut gl, u)
+    assert uit_screen_row(gl, 5).contains("█")
+    assert uit_screen_row(gl, 10).contains("█")
 }
 
 test "narrow windows drop the sidebar, tiny windows show a size hint, filter shows in the footer" {
