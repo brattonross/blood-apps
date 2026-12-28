@@ -1,0 +1,15 @@
+Package {
+    name: "binkfield"
+    version: "0.1.0"
+    entry: "binkfield.main"
+    caps: [.Fs, .Env, .Stdio]
+    test_caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["bw_*"]
+        linux: Link {
+            c_sources: ["binkfield_shim.c", "wlr-layer-shell-unstable-v1-protocol.c", "xdg-shell-protocol.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Wno-deprecated-declarations"]
+            libs: ["wayland-egl", "wayland-client", "EGL", "epoxy", "m"]
+        }
+    }
+}

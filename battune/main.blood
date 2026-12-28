@@ -1,0 +1,583 @@
+namespace battune
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "battune ${VERSION_TRIPLE}"
+
+pub const HELP: str = "battune ${VERSION_TRIPLE} — attune theme, Ink Field wallpaper and Ink & Ember sound to what you are doing
+
+usage: battune daemon
+       battune apply
+       battune status
+       battune set auto|calm|focused|restless|low|lit
+       battune on | off
+       battune moods
+       battune -h | --version
+
+mood wheel: bind a key to
+  fuzzel --dmenu -p 'mood' -l 6 < <(battune moods)    then: battune set <choice>
+"
+
+pub struct ActiveWindow {
+    pub class: str = ""
+    pub title: str = ""
+    pub fullscreen: u64 = 0u64
+}
+
+struct DaemonRun {
+    has_applied: bool = false
+    last_sig: str = ""
+    pending_sig: str = ""
+    pending_since: u64 = 0u64
+    last_mood: str = "auto"
+    last_enabled: bool = true
+    loop_ix: u64 = 0u64
+    track: MediaTrack = MediaTrack {}
+    media_key: str = ""
+    media_color: str = ""
+    ctx: ContextState = ContextState {}
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+}
+
+fn eprint(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+fn theme_dir() -> str needs { std.sys.Env } {
+    "${home_dir()}/.config/theme"
+}
+
+fn attunement_path() -> str needs { std.sys.Env } {
+    "${theme_dir()}/attunement.json"
+}
+
+fn mood_path() -> str needs { std.sys.Env } {
+    "${theme_dir()}/attunement-mood"
+}
+
+fn enabled_path() -> str needs { std.sys.Env } {
+    "${theme_dir()}/attunement-enabled"
+}
+
+fn wallpaper_png() -> str needs { std.sys.Env } {
+    "${home_dir()}/Pictures/wallpapers/attunement/inkfield.png"
+}
+
+fn wallpaper_svg() -> str needs { std.sys.Env } {
+    "${home_dir()}/.cache/attunement/inkfield.svg"
+}
+
+fn read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn ensure_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    try { std.sys.Fs.write_atomic(path, b.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn parse_u64_text(s: str) -> Option<u64> {
+    let t: str = s.trim()
+    if t.len() == 0u64 { return .None }
+    try { .Some(std.text.parse_u64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+fn run_proc(program: str, args: [str]) -> (bool, str) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try { .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { e => .Err(e) }
+    let child: std.sys.IoChild = match child_res { .Ok(c) => c, .Err(_) => return (false, "") }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let errb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let io_res: Result<(), std.sys.IoError> = try {
+        child.close_stdin()
+        loop {
+            let n: u64 = child.read_stdout_some(mut out)?
+            if n == 0u64 { break }
+        }
+        loop {
+            let n: u64 = child.read_stderr_some(mut errb)?
+            if n == 0u64 { break }
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    match io_res {
+        .Ok(()) => (),
+        .Err(_) => { std.sys.IoChild.abort(move child); return (false, "") },
+    }
+    let code_ok: bool = match try { std.sys.IoChild.close_exit(move child)? } catch { std.sys.IoError { .. } => std.sys.Exit.Unknown } {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+    let text: str = std.text.from_utf8_lossy(out.view_of())
+    let n: u64 = errb.view_of().len()
+    let _ = n
+    (code_ok, text)
+}
+
+fn opt_str_field(text: str, key: str) -> Option<str> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn opt_f64_field(text: str, key: str) -> Option<f64> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_f64(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn opt_u64_field(text: str, key: str) -> Option<u64> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_u64(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn opt_i64_field(text: str, key: str) -> Option<i64> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_i64(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn opt_bool_field(text: str, key: str) -> Option<bool> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_bool(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn parse_active_window(text: str) -> ActiveWindow {
+    let w: ActiveWindow = ActiveWindow {}
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    match try { c.opt_str("class")? } catch { std.json.Bad { .. } => .None } {
+        .Some(v) => w.class = v,
+        .None => (),
+    }
+    match try { c.opt_str("title")? } catch { std.json.Bad { .. } => .None } {
+        .Some(v) => w.title = v,
+        .None => (),
+    }
+    match try { c.opt_u64("fullscreen")? } catch { std.json.Bad { .. } => .None } {
+        .Some(v) => w.fullscreen = v,
+        .None => (),
+    }
+    w
+}
+
+fn first_token(s: str) -> str {
+    let i: u64 = 0u64
+    while i < s.len() && s.byte(i) == 32u8 { i += 1u64 }
+    let start: u64 = i
+    while i < s.len() && s.byte(i) != 32u8 && s.byte(i) != 9u8 { i += 1u64 }
+    if i <= start { "" } else { s[start..i].clone() }
+}
+
+pub fn mpris_dests(list_text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for line in list_text.lines() {
+        let l: str = line.trim()
+        if l.contains("org.mpris.MediaPlayer2") {
+            let tok: str = first_token(l)
+            if tok.len() > 0u64 { out.push(tok) }
+        }
+    }
+    out
+}
+
+fn media_track() -> MediaTrack needs { std.sys.Process } {
+    let (ok, list) = run_proc("busctl", ["--user", "list", "--no-legend"])
+    if !ok { return MediaTrack {} }
+    let first: MediaTrack = MediaTrack {}
+    let have_first: bool = false
+    for dest in mpris_dests(list) {
+        let (ok2, prop) = run_proc("busctl", ["--user", "get-property", dest.clone(), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus", "Metadata"])
+        if !ok2 { continue }
+        let lines: Vec<str> = prop.lines()
+        let status: str = if lines.len() > 0u64 { lines[0].clone() } else { "" }
+        let meta: str = if lines.len() > 1u64 { lines[1].clone() } else { "" }
+        let t: MediaTrack = parse_track(meta, status, dest)
+        if t.playing { return t }
+        if !have_first {
+            first = t
+            have_first = true
+        }
+    }
+    first
+}
+
+fn media_color_for(track: MediaTrack) -> str needs { std.sys.Process, std.sys.Env } {
+    let script: str = "${home_dir()}/.config/hypr/scripts/media-tint.py"
+    let (ok, out) = run_proc(script, [track.art.clone(), track.title.clone()])
+    if !ok { return "" }
+    let lines: Vec<str> = out.lines()
+    if lines.len() == 0u64 { return "" }
+    let c: str = lines[0].trim().clone()
+    if valid_hex_color(c) { c } else { "" }
+}
+
+@derive(Copy)
+struct ClockParts {
+    hour: u64 = 0u64
+    day: u64 = 0u64
+    ms: u64 = 0u64
+    doy: u64 = 1u64
+    minutes: f64 = 0.0
+    tz_hours: f64 = 0.0
+}
+
+fn clock_parts() -> ClockParts needs { std.sys.Clock } {
+    let p: ClockParts = ClockParts { day: 19700101u64 }
+    let now: std.time.Timestamp = std.sys.Clock.wall()
+    if now.ns > 0i64 { p.ms = (now.ns / 1_000_000i64).to_u64() }
+    let dt_opt: Option<std.time.DateTime> = try { .Some(std.time.local(now)?) } catch { std.sys.IoError { .. } => .None }
+    match dt_opt {
+        .Some(dt) => {
+            match parse_u64_text(std.time.format_civil(dt, "%H")) { .Some(v) => p.hour = v, .None => () }
+            match parse_u64_text(std.time.format_civil(dt, "%Y%m%d")) { .Some(v) => p.day = v, .None => () }
+            let year: u64 = parse_u64_text(std.time.format_civil(dt, "%Y")) ?? 1970u64
+            let month: u64 = parse_u64_text(std.time.format_civil(dt, "%m")) ?? 1u64
+            let dom: u64 = parse_u64_text(std.time.format_civil(dt, "%d")) ?? 1u64
+            let minute: u64 = parse_u64_text(std.time.format_civil(dt, "%M")) ?? 0u64
+            p.doy = day_of_year(year, month, dom)
+            p.minutes = p.hour.to_f64() * 60.0 + minute.to_f64()
+        },
+        .None => (),
+    }
+    let off: i64 = try { std.sys.Clock.zone_offset(now)? } catch { std.sys.IoError { .. } => 0i64 }
+    p.tz_hours = off.to_f64() / 3600.0
+    p
+}
+
+fn sky_override() -> Option<f64> needs { std.sys.Env } {
+    match std.sys.Env.var("BATTUNE_SKY_ELEV") {
+        .Some(raw) => {
+            let t: str = raw.trim()
+            try { .Some(std.num.parse_f64(t)?) } catch { std.Malformed { .. } => .None }
+        },
+        .None => .None,
+    }
+}
+
+fn load_location() -> (f64, f64) needs { std.sys.Fs, std.sys.Env } {
+    let path: str = "${theme_dir()}/daylight.json"
+    match read_opt_text(path) {
+        .Some(t) => (opt_f64_field(t, "lat") ?? 51.465, opt_f64_field(t, "lon") ?? -0.195),
+        .None => (51.465, -0.195),
+    }
+}
+
+fn attuned_state(ck: ClockParts, obs: Observation, mood: Mood, enabled: bool) -> Attunement needs { std.sys.Fs, std.sys.Env } {
+    let (lat, lon) = load_location()
+    let elev: f64 = match sky_override() {
+        .Some(v) => v,
+        .None => solar_elevation_deg(lat, lon, ck.doy, ck.minutes, ck.tz_hours),
+    }
+    let base: Attunement = build_attunement(obs.context, obs.music, mood, ck.hour, ck.day, enabled, ck.ms)
+    apply_sky(move base, elev)
+}
+
+fn read_mood() -> Mood needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text(mood_path()) {
+        .Some(t) => match parse_mood(t) { .Some(m) => m, .None => .Auto },
+        .None => .Auto,
+    }
+}
+
+fn read_enabled() -> bool needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text(enabled_path()) {
+        .Some(t) => {
+            let s: str = t.trim()
+            !(s == "0" || s == "false" || s == "off" || s == "no")
+        },
+        .None => true,
+    }
+}
+
+fn theme_key() -> str needs { std.sys.Fs, std.sys.Env } {
+    let active: str = read_opt_text("${theme_dir()}/active") ?? ""
+    let pal: str = read_opt_text("${theme_dir()}/palette.json") ?? ""
+    let mode: str = opt_str_field(pal, "mode") ?? ""
+    "${active.trim()}|${mode}"
+}
+
+fn observe(music: bool, hour: u64) -> Observation needs { std.sys.Process } {
+    let (ok, text) = run_proc("hyprctl", ["-j", "activewindow"])
+    let w: ActiveWindow = if ok { parse_active_window(text) } else { ActiveWindow {} }
+    classify_window(w.class, w.title, w.fullscreen, music, hour)
+}
+
+fn apply_state(a: Attunement, reason: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    let _ = ensure_dir(theme_dir())
+    let _ = ensure_dir("${home_dir()}/.cache/attunement")
+    let _ = ensure_dir("${home_dir()}/Pictures/wallpapers/attunement")
+    let png: str = wallpaper_png()
+    let svg_path: str = wallpaper_svg()
+    let json: str = attunement_json(a, reason, png)
+    if !write_text(attunement_path(), json) {
+        eprint("battune: cannot write ${attunement_path()}")
+        return false
+    }
+    let engine: str = "${home_dir()}/.config/hypr/scripts/theme-engine.py"
+    let wall_script: str = "${home_dir()}/.config/hypr/scripts/set-wallpaper.sh"
+    if !a.enabled {
+        let _ = run_proc(engine, ["reapply", "--no-wallpaper"])
+        let _ = run_proc(wall_script, [])
+        return true
+    }
+    let (ok_theme, theme_out) = run_proc(engine, ["reapply", "--no-wallpaper"])
+    if !ok_theme { eprint("battune: theme-engine failed: ${theme_out.trim()}") }
+    let pal_text: str = read_opt_text("${theme_dir()}/palette.json") ?? ""
+    let pal: PaletteColors = parse_palette(pal_text)
+    let svg: str = build_svg(a, pal)
+    let svg_bytes: Vec<u8> = std.bytes.of_str(svg)
+    if !(try { std.sys.Fs.write_atomic(svg_path, svg_bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }) {
+        eprint("battune: cannot write ${svg_path}")
+        return false
+    }
+    let (ok_png, png_out) = run_proc("rsvg-convert", ["-w", "3440", "-h", "1440", "-o", png, svg_path])
+    if !ok_png {
+        eprint("battune: rsvg-convert failed: ${png_out.trim()}")
+        return false
+    }
+    let (ok_wall, wall_out) = run_proc(wall_script, [])
+    if !ok_wall { eprint("battune: set-wallpaper failed: ${wall_out.trim()}") }
+    ok_wall
+}
+
+fn current_state() -> (Attunement, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let ck: ClockParts = clock_parts()
+    let track: MediaTrack = media_track()
+    let obs: Observation = observe(track.playing, ck.hour)
+    let mood: Mood = read_mood()
+    let enabled: bool = read_enabled()
+    let base: Attunement = attuned_state(ck, obs, mood, enabled)
+    let color: str = if track.playing { media_color_for(track) } else { "" }
+    let a: Attunement = apply_media_tint(move base, track, color)
+    (a, sanitize_reason(obs.reason))
+}
+
+fn cmd_apply() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let (a, reason) = current_state()
+    if apply_state(a, reason) {
+        let msg: str = "attune -> ${context_label(a.context)} (${mood_label(a.mood)}) seed=${a.seed} gain=${a.sound_gain}\n"
+        if write_stdout(msg) == 0u8 { 0u8 } else { 1u8 }
+    } else {
+        1u8
+    }
+}
+
+fn cmd_status() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    match read_opt_text(attunement_path()) {
+        .None => {
+            eprint("battune: no attunement yet (try 'battune apply')")
+            return 1u8
+        },
+        .Some(text) => {
+            let out: str = ""
+            let ctx: str = opt_str_field(text, "context") ?? "general"
+            let mood: str = opt_str_field(text, "mood") ?? "auto"
+            let reason: str = opt_str_field(text, "reason") ?? ""
+            let wp: str = opt_str_field(text, "wallpaper") ?? ""
+            let enabled: bool = opt_bool_field(text, "enabled") ?? false
+            let gain: f64 = opt_f64_field(text, "sound_gain") ?? 0.0
+            let energy: f64 = opt_f64_field(text, "energy") ?? 0.0
+            let warmth: f64 = opt_f64_field(text, "warmth") ?? 0.0
+            let sat: f64 = opt_f64_field(text, "saturation") ?? 1.0
+            let pulse: f64 = opt_f64_field(text, "pulse") ?? 0.0
+            let muted: bool = opt_bool_field(text, "sound_muted") ?? false
+            let seed: u64 = opt_u64_field(text, "seed") ?? 0u64
+            let sky_e: f64 = opt_f64_field(text, "sky_elevation") ?? 0.0
+            let sky_w: f64 = opt_f64_field(text, "sky_warmth") ?? 0.0
+            let sky_s: f64 = opt_f64_field(text, "sky_saturation") ?? 0.0
+            let sky_l: f64 = opt_f64_field(text, "sky_lightness") ?? 0.0
+            out.push("enabled: ${enabled}\n")
+            out.push("context: ${ctx} (${reason})\n")
+            out.push("mood: ${mood}\n")
+            out.push("energy: ${energy}\n")
+            out.push("warmth: ${warmth}\n")
+            out.push("saturation: ${sat}\n")
+            out.push("pulse: ${pulse}\n")
+            out.push("sky: elev=${sky_e}° warmth=${sky_w} sat=${sky_s} light=${sky_l}\n")
+            let tr_s: str = "${opt_i64_field(text, "sound_transpose") ?? 0i64}"
+            out.push("sound: gain=${gain} muted=${muted} transpose=${tr_s}\n")
+            let media_active: bool = opt_bool_field(text, "media_active") ?? false
+            if media_active {
+                let mtitle: str = opt_str_field(text, "media_title") ?? ""
+                let martist: str = opt_str_field(text, "media_artist") ?? ""
+                let mcolor: str = opt_str_field(text, "media_color") ?? ""
+                out.push("media: ${mtitle} — ${martist} tint=${mcolor}\n")
+            }
+            out.push("seed: ${seed}\n")
+            out.push("wallpaper: ${wp}\n")
+            write_stdout(out)
+        },
+    }
+}
+
+fn cmd_set(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if words.len() < 1u64 {
+        eprint("battune: usage: battune set auto|calm|focused|restless|low|lit")
+        return 2u8
+    }
+    let m_opt: Option<Mood> = parse_mood(words[0])
+    let m: Mood = match m_opt {
+        .Some(v) => v,
+        .None => {
+            eprint("battune: unknown mood '${words[0]}' (auto|calm|focused|restless|low|lit)")
+            return 2u8
+        },
+    }
+    let _ = ensure_dir(theme_dir())
+    let ok: bool = write_text(mood_path(), "${mood_label(m)}\n")
+    if !ok {
+        eprint("battune: cannot write ${mood_path()}")
+        return 1u8
+    }
+    let msg: str = "mood -> ${mood_label(m)}\n"
+    if write_stdout(msg) == 0u8 { 0u8 } else { 1u8 }
+}
+
+fn cmd_enabled(value: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let _ = ensure_dir(theme_dir())
+    let ok: bool = write_text(enabled_path(), if value { "1\n" } else { "0\n" })
+    if !ok {
+        eprint("battune: cannot write ${enabled_path()}")
+        return 1u8
+    }
+    let msg: str = if value { "attunement on\n" } else { "attunement off\n" }
+    if write_stdout(msg) == 0u8 { 0u8 } else { 1u8 }
+}
+
+fn cmd_moods() -> u8 needs { std.sys.Stdio } {
+    let ok: bool = write_stdout("auto\ncalm\nfocused\nrestless\nlow\nlit\n") == 0u8
+    if ok { 0u8 } else { 1u8 }
+}
+
+fn initial_context_state() -> ContextState needs { std.sys.Fs, std.sys.Env } {
+    let st: ContextState = ContextState {}
+    let text: str = read_opt_text(attunement_path()) ?? ""
+    let label: str = opt_str_field(text, "context") ?? ""
+    let ctx: Context = context_from_label(label) ?? .General
+    st.current = ctx
+    st.candidate = ctx
+    if ctx is .DeepWork || ctx is .Build { st.code_ms = DEEP_WORK_CREDIT_MS }
+    st
+}
+
+fn cmd_daemon() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let run: DaemonRun = DaemonRun {}
+    run.ctx = initial_context_state()
+    let running: bool = true
+    while running {
+        let ck: ClockParts = clock_parts()
+        if run.loop_ix % 4u64 == 0u64 {
+            run.track = media_track()
+            if run.track.playing {
+                let key: str = "${run.track.art}|${run.track.title}"
+                if key != run.media_key {
+                    run.media_key = key.clone()
+                    run.media_color = media_color_for(run.track)
+                }
+            } else {
+                run.media_key = ""
+                run.media_color = ""
+            }
+        }
+        let raw_obs: Observation = observe(run.track.playing, ck.hour)
+        let committed: Context = next_context(mut run.ctx, raw_obs.context, ck.ms)
+        let obs: Observation = Observation { context: committed, reason: raw_obs.reason.clone(), music: raw_obs.music }
+        let mood: Mood = read_mood()
+        let enabled: bool = read_enabled()
+        let base_state: Attunement = attuned_state(ck, obs, mood, enabled)
+        let a: Attunement = apply_media_tint(move base_state, run.track, run.media_color)
+        let reason: str = sanitize_reason(obs.reason)
+        let tkey: str = theme_key()
+        let sig: str = "${observation_signature(a)}|${tkey}"
+        let mood_s: str = mood_label(mood)
+        let now: u64 = std.perf.now_ns()
+        let immediate: bool = !run.has_applied || mood_s != run.last_mood || enabled != run.last_enabled
+        let sig_changed: bool = sig != run.last_sig
+        let applying: bool = false
+        if !run.has_applied {
+            applying = true
+        } else if immediate {
+            applying = true
+        } else if sig_changed {
+            if run.pending_sig == sig {
+                if now > run.pending_since && now - run.pending_since >= 2_800_000_000u64 {
+                    applying = true
+                }
+            } else {
+                run.pending_sig = sig.clone()
+                run.pending_since = now
+            }
+        } else {
+            run.pending_sig = ""
+        }
+        if applying {
+            let ok: bool = apply_state(a, reason)
+            run.has_applied = true
+            run.last_sig = sig.clone()
+            run.pending_sig = ""
+            run.last_mood = mood_s.clone()
+            run.last_enabled = enabled
+            eprint("attune: ${context_label(a.context)} ${mood_s} enabled=${enabled} ok=${ok}")
+        }
+        run.loop_ix += 1u64
+        std.sys.Clock.sleep(std.time.nanos(1_200_000_000u64))
+    }
+    0u8
+}
+
+fn tail_str(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 1u64
+    while i < words.len() {
+        out.push(words[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+fn run(words: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process,
+} {
+    if words.len() == 0u64 { return write_stdout(HELP) }
+    let cmd: str = words[0].clone()
+    if cmd == "-h" || cmd == "--help" || cmd == "help" { return write_stdout(HELP) }
+    if cmd == "-v" || cmd == "--version" { return write_stdout("${VERSION}\n") }
+    let rest: Vec<str> = tail_str(words)
+    if cmd == "daemon" { return cmd_daemon() }
+    if cmd == "apply" { return cmd_apply() }
+    if cmd == "status" { return cmd_status() }
+    if cmd == "set" { return cmd_set(rest.view_of()) }
+    if cmd == "on" { return cmd_enabled(true) }
+    if cmd == "off" { return cmd_enabled(false) }
+    if cmd == "moods" { return cmd_moods() }
+    eprint("battune: unknown command '${cmd}' (try 'battune --help')")
+    2u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess,
+        std.sys.Clock.Live,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

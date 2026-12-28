@@ -1,0 +1,48 @@
+namespace battune
+
+pub struct PaletteColors {
+    pub bg: str = "#0a0909"
+    pub bg_dim: str = "#120d0e"
+    pub surface: str = "#191012"
+    pub border: str = "#574f4e"
+    pub fg: str = "#f2e4e0"
+    pub muted: str = "#b09698"
+    pub accent: str = "#dc1f3a"
+    pub accent_text: str = "#ff5e70"
+    pub accent_fg: str = "#0a0909"
+    pub g1: str = "#bbaeab"
+    pub g2: str = "#9f9391"
+    pub g3: str = "#837776"
+    pub g4: str = "#625757"
+}
+
+fn opt_str(text: str, key: str) -> Option<str> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn pick(text: str, key: str, fallback: str) -> str {
+    match opt_str(text, key) {
+        .Some(v) => if v.len() > 0u64 { v } else { fallback.clone() },
+        .None => fallback.clone(),
+    }
+}
+
+pub fn parse_palette(text: str) -> PaletteColors {
+    let p: PaletteColors = PaletteColors {}
+    p.bg = pick(text, "bg", "#0a0909")
+    p.bg_dim = pick(text, "bg_dim", "#120d0e")
+    p.surface = pick(text, "surface", "#191012")
+    p.border = pick(text, "border", "#574f4e")
+    p.fg = pick(text, "fg", "#f2e4e0")
+    p.muted = pick(text, "muted", "#b09698")
+    p.accent = pick(text, "accent", "#dc1f3a")
+    p.accent_text = pick(text, "accent_text", "#ff5e70")
+    p.accent_fg = pick(text, "accent_fg", "#0a0909")
+    p.g1 = pick(text, "g1", "#bbaeab")
+    p.g2 = pick(text, "g2", "#9f9391")
+    p.g3 = pick(text, "g3", "#837776")
+    p.g4 = pick(text, "g4", "#625757")
+    p
+}

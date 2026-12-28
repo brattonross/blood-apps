@@ -1,0 +1,722 @@
+namespace battune
+
+@derive(Copy, Eq, Show)
+pub enum Mood {
+    Auto
+    Calm
+    Focused
+    Restless
+    Low
+    Lit
+}
+
+@derive(Copy, Eq, Show)
+pub enum Context {
+    General
+    DeepWork
+    Build
+    Listening
+    Browsing
+    Gaming
+    Night
+    Idle
+}
+
+pub struct Attunement {
+    pub enabled: bool = true
+    pub mood: Mood = .Auto
+    pub context: Context = .General
+    pub energy: f64 = 0.40
+    pub warmth: f64 = 0.0
+    pub saturation: f64 = 1.0
+    pub lightness: f64 = 0.0
+    pub accent_shift: f64 = 0.0
+    pub accent_saturation: f64 = 1.0
+    pub pulse: f64 = 0.30
+    pub sound_gain: f64 = 0.80
+    pub sound_transpose: i32 = 0
+    pub sound_muted: bool = false
+    pub seed: u64 = 17u64
+    pub day: u64 = 0u64
+    pub updated_ms: u64 = 0u64
+    pub sky_elevation: f64 = 0.0
+    pub sky_warmth: f64 = 0.0
+    pub sky_saturation: f64 = 0.0
+    pub sky_lightness: f64 = 0.0
+    pub sky_accent: f64 = 0.0
+    pub media_active: bool = false
+    pub media_color: str = ""
+    pub media_title: str = ""
+    pub media_artist: str = ""
+}
+
+pub struct MediaTrack {
+    pub playing: bool = false
+    pub title: str = ""
+    pub artist: str = ""
+    pub art: str = ""
+    pub dest: str = ""
+}
+
+pub struct Observation {
+    pub context: Context = .General
+    pub reason: str = "general"
+    pub music: bool = false
+}
+
+pub const DEEP_WORK_CREDIT_MS: u64 = 45_000u64
+pub const AWAY_GRACE_MS: u64 = 35_000u64
+
+@derive(Copy)
+pub struct ContextState {
+    pub current: Context = .General
+    pub candidate: Context = .General
+    pub since_ms: u64 = 0u64
+    pub has_candidate: bool = false
+    pub code_ms: u64 = 0u64
+    pub away_ms: u64 = 0u64
+    pub last_ms: u64 = 0u64
+    pub has_last: bool = false
+}
+
+pub fn mood_label(m: Mood) -> str {
+    match m {
+        .Auto => "auto",
+        .Calm => "calm",
+        .Focused => "focused",
+        .Restless => "restless",
+        .Low => "low",
+        .Lit => "lit",
+    }
+}
+
+pub fn mood_index(m: Mood) -> u64 {
+    match m {
+        .Auto => 0u64,
+        .Calm => 1u64,
+        .Focused => 2u64,
+        .Restless => 3u64,
+        .Low => 4u64,
+        .Lit => 5u64,
+    }
+}
+
+pub fn context_from_label(text: str) -> Option<Context> {
+    let t: str = text.trim()
+    if t == "general" { return .Some(.General) }
+    if t == "deep-work" { return .Some(.DeepWork) }
+    if t == "build" { return .Some(.Build) }
+    if t == "listening" { return .Some(.Listening) }
+    if t == "browsing" { return .Some(.Browsing) }
+    if t == "gaming" { return .Some(.Gaming) }
+    if t == "night" { return .Some(.Night) }
+    if t == "idle" { return .Some(.Idle) }
+    .None
+}
+
+pub fn parse_mood(text: str) -> Option<Mood> {
+    let t: str = text.trim()
+    if t == "calm" { return .Some(.Calm) }
+    if t == "focused" { return .Some(.Focused) }
+    if t == "restless" { return .Some(.Restless) }
+    if t == "low" { return .Some(.Low) }
+    if t == "lit" { return .Some(.Lit) }
+    if t == "auto" || t == "" { return .Some(.Auto) }
+    .None
+}
+
+pub fn context_label(c: Context) -> str {
+    match c {
+        .General => "general",
+        .DeepWork => "deep-work",
+        .Build => "build",
+        .Listening => "listening",
+        .Browsing => "browsing",
+        .Gaming => "gaming",
+        .Night => "night",
+        .Idle => "idle",
+    }
+}
+
+pub fn context_index(c: Context) -> u64 {
+    match c {
+        .General => 0u64,
+        .DeepWork => 1u64,
+        .Build => 2u64,
+        .Listening => 3u64,
+        .Browsing => 4u64,
+        .Gaming => 5u64,
+        .Night => 6u64,
+        .Idle => 7u64,
+    }
+}
+
+fn clampf(v: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(v) { lo } else if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn context_base(c: Context) -> Attunement {
+    match c {
+        .DeepWork => Attunement {
+            context: c,
+            energy: 0.22,
+            warmth: -0.10,
+            saturation: 0.85,
+            lightness: -0.04,
+            accent_shift: -3.0,
+            accent_saturation: 0.90,
+            pulse: 0.14,
+            sound_gain: 0.55,
+        },
+        .Build => Attunement {
+            context: c,
+            energy: 0.72,
+            warmth: 0.18,
+            saturation: 1.05,
+            lightness: 0.01,
+            accent_shift: 16.0,
+            accent_saturation: 1.12,
+            pulse: 0.58,
+            sound_gain: 0.88,
+        },
+        .Listening => Attunement {
+            context: c,
+            energy: 0.45,
+            warmth: 0.12,
+            saturation: 1.02,
+            lightness: 0.0,
+            accent_shift: 5.0,
+            accent_saturation: 1.08,
+            pulse: 0.46,
+            sound_gain: 0.34,
+        },
+        .Browsing => Attunement {
+            context: c,
+            energy: 0.34,
+            warmth: 0.16,
+            saturation: 0.82,
+            lightness: 0.015,
+            accent_shift: 9.0,
+            accent_saturation: 0.92,
+            pulse: 0.24,
+            sound_gain: 0.62,
+        },
+        .Gaming => Attunement {
+            context: c,
+            energy: 0.62,
+            warmth: -0.46,
+            saturation: 0.72,
+            lightness: -0.06,
+            accent_shift: 22.0,
+            accent_saturation: 1.15,
+            pulse: 0.32,
+            sound_gain: 0.0,
+            sound_transpose: -3,
+            sound_muted: true,
+        },
+        .Night => Attunement {
+            context: c,
+            energy: 0.14,
+            warmth: -0.40,
+            saturation: 0.70,
+            lightness: -0.09,
+            accent_shift: -22.0,
+            accent_saturation: 0.86,
+            pulse: 0.10,
+            sound_gain: 0.22,
+            sound_transpose: -2,
+        },
+        .Idle => Attunement {
+            context: c,
+            energy: 0.10,
+            warmth: 0.0,
+            saturation: 0.65,
+            lightness: -0.04,
+            accent_shift: -8.0,
+            accent_saturation: 0.90,
+            pulse: 0.08,
+            sound_gain: 0.40,
+            sound_transpose: -1,
+        },
+        .General => Attunement { context: c },
+    }
+}
+
+pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
+    a.mood = m
+    match m {
+        .Auto => (),
+        .Calm => {
+            a.saturation = a.saturation * 0.86
+            a.pulse = a.pulse * 0.55
+            a.warmth = a.warmth - 0.08
+            a.lightness = a.lightness + 0.005
+            a.sound_gain = a.sound_gain * 0.88
+            a.sound_transpose = a.sound_transpose - 1
+            a.energy = a.energy - 0.05
+        },
+        .Focused => {
+            a.saturation = a.saturation * 0.94
+            a.pulse = a.pulse * 0.60
+            a.warmth = a.warmth - 0.04
+            a.accent_shift = a.accent_shift - 2.0
+            a.lightness = a.lightness - 0.01
+            a.sound_gain = a.sound_gain * 0.78
+            a.energy = a.energy + 0.05
+        },
+        .Restless => {
+            a.saturation = a.saturation * 1.12
+            a.pulse = a.pulse * 1.45
+            a.warmth = a.warmth + 0.14
+            a.accent_shift = a.accent_shift + 6.0
+            a.energy = a.energy + 0.12
+            a.sound_gain = a.sound_gain * 1.02
+            a.sound_transpose = a.sound_transpose + 2
+        },
+        .Low => {
+            a.saturation = a.saturation * 0.64
+            a.pulse = a.pulse * 0.62
+            a.warmth = a.warmth - 0.18
+            a.lightness = a.lightness - 0.05
+            a.energy = a.energy - 0.10
+            a.sound_gain = a.sound_gain * 0.60
+            a.sound_transpose = a.sound_transpose - 4
+        },
+        .Lit => {
+            a.saturation = a.saturation * 1.18
+            a.pulse = a.pulse * 1.30
+            a.warmth = a.warmth + 0.22
+            a.lightness = a.lightness + 0.03
+            a.accent_shift = a.accent_shift + 8.0
+            a.energy = a.energy + 0.18
+            a.sound_gain = a.sound_gain * 1.0
+            a.sound_transpose = a.sound_transpose + 2
+        },
+    }
+    a.energy = clampf(a.energy, 0.05, 1.0)
+    a.warmth = clampf(a.warmth, -1.0, 1.0)
+    a.saturation = clampf(a.saturation, 0.35, 1.35)
+    a.lightness = clampf(a.lightness, -0.15, 0.12)
+    a.accent_shift = clampf(a.accent_shift, -40.0, 40.0)
+    a.accent_saturation = clampf(a.accent_saturation, 0.6, 1.4)
+    a.pulse = clampf(a.pulse, 0.03, 1.0)
+    a.sound_gain = clampf(a.sound_gain, 0.0, 1.2)
+    if a.sound_transpose < -12 { a.sound_transpose = -12 }
+    if a.sound_transpose > 12 { a.sound_transpose = 12 }
+    a
+}
+
+@derive(Copy)
+pub struct SkyDrift {
+    pub elevation_deg: f64 = 0.0
+    pub warmth: f64 = 0.0
+    pub saturation: f64 = 0.0
+    pub lightness: f64 = 0.0
+    pub accent_shift: f64 = 0.0
+}
+
+fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    if edge1 == edge0 { return if x < edge0 { 0.0 } else { 1.0 } }
+    let t: f64 = clampf((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn quantize(v: f64, step: f64) -> f64 {
+    if step <= 0.0 { return v }
+    std.f64.round(v / step) * step
+}
+
+pub fn days_in_month(year: u64, month: u64) -> u64 {
+    if month == 2u64 {
+        let leap: bool = (year % 4u64 == 0u64 && year % 100u64 != 0u64) || year % 400u64 == 0u64
+        return if leap { 29u64 } else { 28u64 }
+    }
+    if month == 4u64 || month == 6u64 || month == 9u64 || month == 11u64 { 30u64 } else { 31u64 }
+}
+
+pub fn day_of_year(year: u64, month: u64, day: u64) -> u64 {
+    if month < 1u64 || month > 12u64 { return 1u64 }
+    let total: u64 = day
+    let m: u64 = 1u64
+    while m < month {
+        total = total + days_in_month(year, m)
+        m += 1u64
+    }
+    total
+}
+
+pub fn solar_elevation_deg(lat_deg: f64, lon_deg: f64, doy: u64, local_minutes: f64, tz_hours: f64) -> f64 {
+    let d: f64 = if doy < 1u64 { 1u64.to_f64() } else { doy.to_f64() }
+    let utc_minutes: f64 = local_minutes - tz_hours * 60.0
+    let gamma: f64 = (2.0 * std.f64.PI / 365.0) * (d - 1.0 + (utc_minutes / 60.0 - 12.0) / 24.0)
+    let g2: f64 = 2.0 * gamma
+    let g3: f64 = 3.0 * gamma
+    let eqtime: f64 = 229.18 * (0.000075
+        + 0.001868 * std.f64.cos(gamma)
+        - 0.032077 * std.f64.sin(gamma)
+        - 0.014615 * std.f64.cos(g2)
+        - 0.040849 * std.f64.sin(g2))
+    let decl: f64 = 0.006918
+        - 0.399912 * std.f64.cos(gamma)
+        + 0.070257 * std.f64.sin(gamma)
+        - 0.006758 * std.f64.cos(g2)
+        + 0.000907 * std.f64.sin(g2)
+        - 0.002697 * std.f64.cos(g3)
+        + 0.00148 * std.f64.sin(g3)
+    let solar_minutes: f64 = local_minutes + eqtime + 4.0 * lon_deg - 60.0 * tz_hours
+    let ha: f64 = (solar_minutes / 4.0 - 180.0) * std.f64.PI / 180.0
+    let lat: f64 = lat_deg * std.f64.PI / 180.0
+    let sin_elev: f64 = std.f64.sin(lat) * std.f64.sin(decl) + std.f64.cos(lat) * std.f64.cos(decl) * std.f64.cos(ha)
+    std.f64.asin(clampf(sin_elev, -1.0, 1.0)) * 180.0 / std.f64.PI
+}
+
+fn sky_segment(e: f64, e0: f64, e1: f64, v0: f64, v1: f64) -> f64 {
+    v0 + (v1 - v0) * smoothstep(e0, e1, e)
+}
+
+fn sky_keys(e: f64, night: f64, blue: f64, golden: f64, day: f64) -> f64 {
+    if e <= -18.0 { return night }
+    if e <= -6.0 { return sky_segment(e, -18.0, -6.0, night, blue) }
+    if e <= 4.0 { return sky_segment(e, -6.0, 4.0, blue, golden) }
+    if e <= 14.0 { return sky_segment(e, 4.0, 14.0, golden, day) }
+    day
+}
+
+pub fn sky_drift_from_elevation(elev_deg: f64) -> SkyDrift {
+    let e: f64 = clampf(elev_deg, -90.0, 90.0)
+    SkyDrift {
+        elevation_deg: e
+        warmth: sky_keys(e, -0.35, -0.22, 0.28, 0.02)
+        saturation: sky_keys(e, -0.12, -0.06, 0.10, 0.04)
+        lightness: sky_keys(e, -0.025, -0.005, 0.018, 0.012)
+        accent_shift: sky_keys(e, -24.0, -18.0, 15.0, 2.0)
+    }
+}
+
+pub fn apply_sky(move a: Attunement, elev_deg: f64) -> Attunement {
+    let sky: SkyDrift = sky_drift_from_elevation(elev_deg)
+    let w: f64 = quantize(sky.warmth, 0.06)
+    let sat: f64 = quantize(sky.saturation, 0.04)
+    let l: f64 = quantize(sky.lightness, 0.01)
+    let acc: f64 = quantize(sky.accent_shift, 5.0)
+    a.warmth = clampf(a.warmth + w, -1.0, 1.0)
+    a.saturation = clampf(a.saturation + sat, 0.35, 1.35)
+    a.lightness = clampf(a.lightness + l, -0.15, 0.12)
+    a.accent_shift = clampf(a.accent_shift + acc, -40.0, 40.0)
+    a.sky_elevation = sky.elevation_deg
+    a.sky_warmth = w
+    a.sky_saturation = sat
+    a.sky_lightness = l
+    a.sky_accent = acc
+    a
+}
+
+priv fn build_attunement(ctx_in: Context, music: bool, mood: Mood, hour: u64, day: u64, enabled: bool, now_ms: u64) -> Attunement {
+    let ctx: Context = ctx_in
+    if music && (ctx is .General | .Browsing | .Idle | .Listening) {
+        ctx = .Listening
+    }
+    if (hour >= 23u64 || hour < 7u64) && (ctx is .General | .Browsing | .Idle | .Listening) {
+        ctx = .Night
+    }
+    let base: Attunement = context_base(ctx)
+    let a: Attunement = apply_mood(move base, mood)
+    if music && !(ctx is .Listening | .Gaming) {
+        a.sound_gain = a.sound_gain * 0.45
+    }
+    let seed: u64 = ((day % 100000u64) * 131u64 + context_index(ctx) * 977u64 + mood_index(mood) * 37u64 + 17u64) % 999983u64
+    a.seed = if seed == 0u64 { 17u64 } else { seed }
+    a.day = day
+    a.updated_ms = now_ms
+    a.enabled = enabled
+    a
+}
+
+fn quoted_value_after(text: str, key: str) -> str {
+    let pat: str = "\"${key}\""
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return "" }
+    let n: u64 = text.len()
+    let p: u64 = pos + pat.len()
+    while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
+    if p < n && text.byte(p) == 's' && (p + 1u64 == n || text.byte(p + 1u64) == ' ' || text.byte(p + 1u64) == '\t') {
+        p += 1u64
+    } else if p + 1u64 < n && text.byte(p) == 'a' && text.byte(p + 1u64) == 's' {
+        p += 2u64
+        while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
+        let start: u64 = p
+        while p < n && text.byte(p) >= '0' && text.byte(p) <= '9' { p += 1u64 }
+        if p == start { return "" }
+        let parsed: Option<u64> = try { .Some(std.num.parse_u64(text[start..p])?) } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+        let count: u64 = match parsed { .Some(v) => v, .None => return "" }
+        if count == 0u64 { return "" }
+    } else {
+        return ""
+    }
+    while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
+    if p >= n || text.byte(p) != '"' { return "" }
+    p += 1u64
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    while p < n {
+        let b: u8 = text.byte(p)
+        if b == '\\' && p + 1u64 < n {
+            out.push_byte(text.byte(p + 1u64))
+            p += 2u64
+            continue
+        }
+        if b == '"' { break }
+        out.push_byte(b)
+        p += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_track(meta: str, status: str, dest: str) -> MediaTrack {
+    let t: MediaTrack = MediaTrack {}
+    if dest.len() == 0u64 { return t }
+    t.dest = dest.clone()
+    t.playing = status.contains("Playing")
+    let title: str = quoted_value_after(meta, "xesam:title")
+    let artist: str = quoted_value_after(meta, "xesam:artist")
+    let art: str = quoted_value_after(meta, "mpris:artUrl")
+    if title.len() > 0u64 { t.title = title }
+    t.artist = artist
+    t.art = art
+    t
+}
+
+pub fn valid_hex_color(s: str) -> bool {
+    if s.len() != 7u64 || s.byte(0) != '#' { return false }
+    let i: u64 = 1u64
+    while i < 7u64 {
+        let c: u8 = s.byte(i)
+        let ok: bool = (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) || (c >= 65u8 && c <= 70u8)
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn apply_media_tint(move a: Attunement, track: MediaTrack, color: str) -> Attunement {
+    if !track.playing || track.dest.len() == 0u64 { return a }
+    a.media_active = true
+    a.media_color = if valid_hex_color(color) { color.clone() } else { "" }
+    a.media_title = track.title.clone()
+    a.media_artist = track.artist.clone()
+    a
+}
+
+pub fn effective_sound_muted(a: Attunement) -> bool {
+    a.sound_muted || !a.enabled || a.sound_gain <= 0.0001
+}
+
+pub fn has_word(hay: str, needle: str) -> bool {
+    hay.contains(needle)
+}
+
+pub fn class_matches(hay: str, words: [str]) -> bool {
+    for w in words {
+        if hay.contains(w) { return true }
+    }
+    false
+}
+
+pub fn classify_window(class_in: str, title_in: str, fullscreen: u64, music: bool, hour: u64) -> Observation {
+    let cls: str = std.text.lower(class_in).trim()
+    let title: str = std.text.lower(title_in)
+    let o: Observation = Observation {}
+    if cls.len() == 0u64 {
+        o.context = if hour >= 23u64 || hour < 7u64 { .Night } else { .Idle }
+        o.reason = if hour >= 23u64 || hour < 7u64 { "night" } else { "idle" }
+        o.music = music
+        return o
+    }
+    o.reason = cls.clone()
+    let game_words: [str] = ["steam_app", "gamescope", "unity", "wine", "proton", "retroarch", "duckstation", "mgba", "pcsx2", "lutris", "heroic", "cinicross", "godot"]
+    let browser_words: [str] = ["firefox", "librewolf", "brave", "chromium", "chrome", "ladybird", "zen", "epiphany", "qutebrowser", "vivaldi", "waterfox"]
+    let code_words: [str] = ["nvim", "neovim", "vim", "emacs", "helix", "hx", "zed", "code", "vscodium", "jetbrains", "idea", "clion", "pycharm", "kitty", "alacritty", "ghostty", "wezterm", "foot", "konsole", "terminal", "tmux", "screen", "nodebb"]
+    let build_words: [str] = ["blood test", "blood build", "blood check", "cargo test", "cargo build", "ninja", "zig build", "pytest", "make -", "gradle"]
+    let non_game_words: [str] = ["steam", "steamwebhelper", "discord", "slack", "spotify", "obsidian", "pavucontrol"]
+    let is_game: bool = class_matches(cls, game_words)
+    let is_browser: bool = class_matches(cls, browser_words)
+    let is_code: bool = class_matches(cls, code_words)
+    let is_non_game: bool = is_browser || is_code || class_matches(cls, non_game_words)
+    if is_game || (fullscreen > 0u64 && !is_non_game) {
+        o.context = .Gaming
+        o.reason = cls.clone()
+        o.music = music
+        return o
+    }
+    if class_matches(title, build_words) {
+        o.context = .Build
+        o.reason = "build"
+        o.music = music
+        return o
+    }
+    if is_code {
+        o.context = .DeepWork
+        o.reason = cls.clone()
+        o.music = music
+        return o
+    }
+    if is_browser {
+        o.context = .Browsing
+        o.reason = cls.clone()
+        o.music = music
+        return o
+    }
+    if music {
+        o.context = .Listening
+        o.reason = "music"
+        o.music = true
+        return o
+    }
+    o.context = .General
+    o.music = music
+    o
+}
+
+pub fn transition_dwell_ms(from: Context, to: Context) -> u64 {
+    if to is .Build { return 4_000u64 }
+    if to is .Gaming { return if from is .DeepWork { 12_000u64 } else { 6_000u64 } }
+    if to is .DeepWork {
+        if from is .Build { return 8_000u64 }
+        return 0u64
+    }
+    if from is .DeepWork {
+        if to is .Browsing || to is .General || to is .Listening { return AWAY_GRACE_MS }
+        if to is .Idle || to is .Night { return 90_000u64 }
+        return 15_000u64
+    }
+    if to is .Browsing { return 18_000u64 }
+    if to is .Listening { return 6_000u64 }
+    if to is .Idle || to is .Night {
+        if from is .General { return 35_000u64 }
+        return 60_000u64
+    }
+    if to is .General { return 15_000u64 }
+    15_000u64
+}
+
+pub fn next_context(mut st: ContextState, observed: Context, now_ms: u64) -> Context {
+    let dt: u64 = if st.has_last && now_ms > st.last_ms { now_ms - st.last_ms } else { 0u64 }
+    st.last_ms = now_ms
+    st.has_last = true
+    let is_code: bool = observed is .DeepWork || observed is .Build
+    if is_code {
+        let next: u64 = st.code_ms + dt
+        st.code_ms = if next > 180_000u64 { 180_000u64 } else { next }
+        st.away_ms = 0u64
+    } else {
+        let next_away: u64 = st.away_ms + dt
+        st.away_ms = if next_away > 3_600_000u64 { 3_600_000u64 } else { next_away }
+        if st.away_ms > 60_000u64 && st.code_ms > 0u64 {
+            let decay: u64 = dt / 2u64
+            st.code_ms = if decay >= st.code_ms { 0u64 } else { st.code_ms - decay }
+        }
+    }
+    if observed == st.current {
+        st.candidate = observed
+        st.has_candidate = false
+        st.since_ms = now_ms
+        return st.current
+    }
+    if !st.has_candidate || st.candidate != observed {
+        st.candidate = observed
+        st.since_ms = now_ms
+        st.has_candidate = true
+    }
+    if observed is .DeepWork && !(st.current is .DeepWork) && st.code_ms < DEEP_WORK_CREDIT_MS {
+        return st.current
+    }
+    let wait: u64 = transition_dwell_ms(st.current, observed)
+    if now_ms <= st.since_ms || now_ms - st.since_ms < wait {
+        return st.current
+    }
+    let was: Context = st.current
+    st.current = observed
+    st.candidate = observed
+    st.has_candidate = false
+    st.since_ms = now_ms
+    if (was is .DeepWork) && !(observed is .DeepWork) && !(observed is .Build) {
+        st.code_ms = 0u64
+        st.away_ms = 0u64
+    }
+    st.current
+}
+
+fn json_safe(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == '\n' || c == '\r' || c == '\t' { out.push(" ") }
+        else if c < 32u8 { out.push(" ") }
+        else { out.push(s[i..i + 1u64].clone()) }
+    }
+    out
+}
+
+fn fnum(v: f64) -> str {
+    let r: f64 = std.f64.round(v * 10000.0) / 10000.0
+    "${r}"
+}
+
+pub fn sanitize_reason(s: str) -> str {
+    let low: str = std.text.lower(s)
+    let out: str = ""
+    let count: u64 = 0u64
+    for i in 0..low.len() {
+        let c: u8 = low.byte(i)
+        if count >= 48u64 { break }
+        if (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 95u8 || c == 32u8 || c == 46u8 {
+            out.push(low[i..i + 1u64].clone())
+            count += 1u64
+        }
+    }
+    let t: str = out.trim()
+    if t.len() == 0u64 { "general" } else { t.clone() }
+}
+
+pub fn attunement_json(a: Attunement, reason: str, wallpaper: str) -> str {
+    let r: str = json_safe(sanitize_reason(reason))
+    let w: str = json_safe(wallpaper)
+    let s: str = "{\n"
+    s.push("  \"enabled\": ${a.enabled},\n")
+    s.push("  \"mood\": \"${mood_label(a.mood)}\",\n")
+    s.push("  \"context\": \"${context_label(a.context)}\",\n")
+    s.push("  \"reason\": \"${r}\",\n")
+    s.push("  \"energy\": ${fnum(a.energy)},\n")
+    s.push("  \"warmth\": ${fnum(a.warmth)},\n")
+    s.push("  \"saturation\": ${fnum(a.saturation)},\n")
+    s.push("  \"lightness\": ${fnum(a.lightness)},\n")
+    s.push("  \"accent_shift\": ${fnum(a.accent_shift)},\n")
+    s.push("  \"accent_saturation\": ${fnum(a.accent_saturation)},\n")
+    s.push("  \"pulse\": ${fnum(a.pulse)},\n")
+    s.push("  \"sound_gain\": ${fnum(a.sound_gain)},\n")
+    s.push("  \"sound_transpose\": ${a.sound_transpose},\n")
+    s.push("  \"sound_muted\": ${effective_sound_muted(a)},\n")
+    s.push("  \"seed\": ${a.seed},\n")
+    s.push("  \"day\": ${a.day},\n")
+    s.push("  \"updated_ms\": ${a.updated_ms},\n")
+    s.push("  \"sky_elevation\": ${fnum(a.sky_elevation)},\n")
+    s.push("  \"sky_warmth\": ${fnum(a.sky_warmth)},\n")
+    s.push("  \"sky_saturation\": ${fnum(a.sky_saturation)},\n")
+    s.push("  \"sky_lightness\": ${fnum(a.sky_lightness)},\n")
+    s.push("  \"sky_accent\": ${fnum(a.sky_accent)},\n")
+    s.push("  \"media_active\": ${a.media_active},\n")
+    s.push("  \"media_color\": \"${a.media_color}\",\n")
+    s.push("  \"media_title\": \"${json_safe(a.media_title)}\",\n")
+    s.push("  \"media_artist\": \"${json_safe(a.media_artist)}\",\n")
+    s.push("  \"wallpaper\": \"${w}\"\n")
+    s.push("}\n")
+    s
+}
+
+pub fn observation_signature(a: Attunement) -> str {
+    "${context_label(a.context)}|${mood_label(a.mood)}|${a.enabled}|${a.day}|${a.seed}|${fnum(a.sound_gain)}|${a.sound_transpose}|${a.sound_muted}|${fnum(a.warmth)}|${fnum(a.saturation)}|${fnum(a.lightness)}|${fnum(a.accent_shift)}|${a.media_active}|${a.media_color}|${a.media_title}"
+}

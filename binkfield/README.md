@@ -1,0 +1,52 @@
+# binkfield
+
+Animated liquid Ink Field wallpaper: a Blood process driving a direct Wayland
+layer-shell background surface with a GLES 3 fragment shader through EGL.
+
+The shader domain-warps a small fBm field into slow liquid contours, caustic
+veins, a soft pool, and a flowing sheen. Palette and Attunement state come from
+`~/.config/theme/palette.json` and `~/.config/theme/attunement.json`; colour
+changes ease over about a second, and mode/context/mood changes from `battune`
+flow through without restarting the surface.
+
+## Reactive details
+
+- **Pointer caustic** — the surface polls Hyprland's cursor position about four
+  times a second over the command socket and paints a soft caustic web and glow
+  that follows the pointer. The light eases toward new positions and stays
+  subtle enough to read as light in the ink.
+- **Sound ripples** — `bchime` writes the last cue to `~/.cache/bchime/last`;
+  `binkfield` reads new events and expands a ring from the field, weighted by
+  cue importance (`success`/`commit` strongest, workspace/window cues smallest).
+- **Reduced motion** — when `~/.config/theme/reduced-motion` is `on` (toggled by
+  `SUPER + SHIFT + F`), the surface stops its clock, drops pointer caustics and
+  ripples, and only redraws when palette or Attunement state changes. CPU drops
+  to essentially zero while frozen.
+
+## Performance
+
+- Direct Wayland + `wl_egl_window` + EGL; no GTK, no toolkit swap path.
+- Animation is rendered into a 1024-pixel-wide FBO and upscaled by the GPU.
+- 24 fps via `poll` timing in the C shim; steady-state cost measured at
+  0.5% of one CPU core and ~30 MB PSS, with a tiny GPU fragment workload.
+- The static `inkfield.png` from `battune` stays underneath as a fallback.
+
+## Commands
+
+```sh
+binkfield            run the background surface (systemd service starts it)
+binkfield --print    print the current colours, energy, pulse and seed
+binkfield --version
+```
+
+`binkfield.service` is `~/.config/systemd/user/binkfield.service` and is started
+from `~/.config/hypr/hyprland.lua` alongside `bchime` and `battune`.
+
+Build and test from this directory:
+
+```sh
+blood check
+blood test
+blood lint
+blood build binkfield.main -o binkfield
+```

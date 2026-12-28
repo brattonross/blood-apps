@@ -184,6 +184,42 @@ pub fn palette_theme_text(p: Palette) -> str {
     "bg=${p.bg}\nfg=${p.fg}\nmuted=${p.muted}\naccent=${p.accent}\naccent_fg=${p.accent_fg}\nalert=${p.alert}\nsurface=${p.surface}\nborder=${p.border}\npill_idle_text=${p.pill_idle_text}\n"
 }
 
+pub fn json_bool(text: str, key: str) -> Option<bool> {
+    let pos: u64 = match find_key(text, key) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let pat_len: u64 = key.len() + 2u64
+    let n: u64 = text.len()
+    let p: u64 = pos + pat_len
+    while p < n && text.byte(p) != ':' { p += 1u64 }
+    if p >= n { return .None }
+    p += 1u64
+    while p < n {
+        let b: u8 = text.byte(p)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { p += 1u64 } else { break }
+    }
+    if p + 4u64 <= n && text[p..p + 4u64] == "true" { return .Some(true) }
+    if p + 5u64 <= n && text[p..p + 5u64] == "false" { return .Some(false) }
+    .None
+}
+
+pub fn attunement_theme_lines(text: str) -> str {
+    let enabled: bool = json_bool(text, "enabled") ?? false
+    let energy: f64 = json_f64(text, "energy") ?? 0.30
+    let pulse: f64 = json_f64(text, "pulse") ?? 0.25
+    let seed: f64 = json_f64(text, "seed") ?? 17.0
+    let ctx: str = json_string(text, "context") ?? "general"
+    let mood: str = json_string(text, "mood") ?? "auto"
+    let sky_e: f64 = json_f64(text, "sky_elevation") ?? 0.0
+    let sky_w: f64 = json_f64(text, "sky_warmth") ?? 0.0
+    let sky_s: f64 = json_f64(text, "sky_saturation") ?? 0.0
+    let sky_l: f64 = json_f64(text, "sky_lightness") ?? 0.0
+    let sky_a: f64 = json_f64(text, "sky_accent") ?? 0.0
+    let on: str = if enabled { "1" } else { "0" }
+    "attune=${on}\nenergy=${energy}\npulse=${pulse}\nseed=${seed}\ncontext=${ctx}\nmood=${mood}\nsky_elevation=${sky_e}\nsky_warmth=${sky_w}\nsky_saturation=${sky_s}\nsky_lightness=${sky_l}\nsky_accent=${sky_a}\n"
+}
+
 pub fn parse_workspace(text: str) -> Option<str> {
     for line in text.lines() {
         let t: str = line.trim()
@@ -206,6 +242,20 @@ pub fn parse_workspace_id(text: str) -> u64 {
         std.Malformed { .. } => 0u64,
         std.Overflow { .. } => 0u64,
     }
+}
+
+pub fn parse_workspace_windows(text: str) -> u64 {
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.starts_with("windows:") {
+            let raw: str = t[8..t.len()].trim().clone()
+            return try { std.num.parse_u64(raw)? } catch {
+                std.Malformed { .. } => 0u64,
+                std.Overflow { .. } => 0u64,
+            }
+        }
+    }
+    0u64
 }
 
 pub fn parse_workspace_mask(text: str) -> str {
@@ -271,6 +321,11 @@ fn first_space(s: str) -> Option<u64> {
         i += 1u64
     }
     .None
+}
+
+pub fn parse_motion_flag(text: str) -> bool {
+    let t: str = text.trim()
+    t == "on" || t == "1" || t == "true"
 }
 
 pub fn parse_accent(text: str) -> str {

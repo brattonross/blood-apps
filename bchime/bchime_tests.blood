@@ -1,0 +1,137 @@
+namespace bchime
+
+fn all_finite(buf: audio.Buffer) -> bool {
+    for i in 0..buf.samples.len() {
+        if !std.f32.is_finite(buf.samples[i]) { return false }
+    }
+    true
+}
+
+test "bchime: every cue renders finite, audible audio with bounded duration" {
+    for c in cue_infos() {
+        assert is_cue(c.name)
+        let buf: audio.Buffer = render_cue(c.name, SoundParams {})
+        assert all_finite(buf)
+        assert peak_of(buf) > 0.0001f32
+        let frames: u64 = buf.samples.len() / 2u64
+        let max_frames: u64 = (c.ms * 48.0 + 96.0).to_u64()
+        assert frames > 0u64
+        assert frames <= max_frames
+        assert buf.sample_rate == CUE_RATE
+    }
+}
+
+test "bchime: aliases resolve to canonical cues" {
+    assert is_cue("verify")
+    assert is_cue("proof")
+    assert is_cue("error")
+    assert is_cue("window_open")
+    assert is_cue("window_close")
+    assert is_cue("notification")
+    assert !is_cue("nope")
+}
+
+test "bchime: semitone transposition is octave-exact" {
+    let a: f64 = semis(440.0, 0)
+    let b: f64 = semis(440.0, 12)
+    let c: f64 = semis(440.0, -12)
+    assert (a - 440.0).abs() < 0.0001
+    assert (b - 880.0).abs() < 0.001
+    assert (c - 220.0).abs() < 0.001
+}
+
+test "bchime: sound params parse and clamp bad values" {
+    let p: SoundParams = parse_sound_params("{\"sound_gain\":0.35,\"sound_transpose\":-3,\"sound_muted\":true}")
+    assert (p.gain - 0.35).abs() < 0.0001
+    assert p.transpose == -3
+    assert p.muted
+    let q: SoundParams = parse_sound_params("{\"sound_gain\":9,\"sound_transpose\":99,\"sound_muted\":false}")
+    assert (q.gain - 1.0).abs() < 0.0001
+    assert q.transpose == 0
+    assert !q.muted
+    let r: SoundParams = parse_sound_params("not json")
+    assert (r.gain - 1.0).abs() < 0.0001
+    assert r.transpose == 0
+    assert !r.muted
+}
+
+test "bchime: workspace id parsing and cue mapping" {
+    assert parse_workspace_id("3") == .Some(3u64)
+    assert parse_workspace_id("2,web") == .Some(2u64)
+    assert parse_workspace_id("magic") == .None
+    assert parse_workspace_id("") == .None
+    assert workspace_cue(0u64) == "ws1"
+    assert workspace_cue(4u64) == "ws4"
+    assert workspace_cue(9u64) == "ws5"
+}
+
+test "bchime: hyprland events parse and rate limiting works" {
+    let ws: Option<EventRequest> = parse_event("workspace>>2")
+    match ws {
+        .Some(r) => {
+            assert r.cue == "workspace"
+            assert r.ws == 2u64
+        },
+        .None => assert false,
+    }
+    match parse_event("openwindow>>abc123,2,kitty,term") {
+        .Some(r) => assert r.cue == "open",
+        .None => assert false,
+    }
+    match parse_event("closewindow>>abc123") {
+        .Some(r) => assert r.cue == "close",
+        .None => assert false,
+    }
+    match parse_event("activewindow>>kitty,term") {
+        .Some(_) => assert false,
+        .None => (),
+    }
+    let st: DaemonState = DaemonState {}
+    let req: EventRequest = EventRequest { cue: "workspace", ws: 2u64 }
+    let cue: Option<str> = should_play(mut st, req, 1_000_000_000u64)
+    match cue {
+        .Some(c) => assert c == "ws2",
+        .None => assert false,
+    }
+    record_play(mut st, req, 1_000_000_000u64)
+    assert should_play(mut st, req, 1_500_000_000u64) is .None
+    let next: EventRequest = EventRequest { cue: "workspace", ws: 3u64 }
+    assert should_play(mut st, next, 1_050_000_000u64) is .None
+    assert should_play(mut st, next, 1_200_000_000u64) is .Some("ws3")
+}
+
+test "bchime: transient and empty-title windows are silenced" {
+    let popup: EventRequest = parse_event("openwindow>>560c19e5fd40,1,steam,") ?? EventRequest {}
+    assert popup.cue == "open"
+    assert popup.ignored
+    assert popup.addr != 0u64
+    let tooltip: EventRequest = parse_event("openwindow>>abc123,1,someapp,") ?? EventRequest {}
+    assert tooltip.ignored
+    let steam: EventRequest = parse_event("openwindow>>abc123,1,steam,Steam") ?? EventRequest {}
+    assert !steam.ignored
+    assert parse_addr("560c19e5fd40") == 0x560c19e5fd40u64
+    let st: DaemonState = DaemonState {}
+    assert should_play(mut st, popup, 2_000_000_000u64) is .None
+    assert st.last_ignored_ns == 2_000_000_000u64
+    let close_popup: EventRequest = parse_event("closewindow>>560c19e5fd40") ?? EventRequest {}
+    assert should_play(mut st, close_popup, 2_050_000_000u64) is .None
+    let real_close: EventRequest = parse_event("closewindow>>deadbeef") ?? EventRequest {}
+    assert should_play(mut st, real_close, 2_100_000_000u64) is .Some("close")
+    record_play(mut st, real_close, 2_100_000_000u64)
+    assert should_play(mut st, real_close, 2_300_000_000u64) is .None
+    let open_a: EventRequest = EventRequest { cue: "open" }
+    assert should_play(mut st, open_a, 3_000_000_000u64) is .Some("open")
+    record_play(mut st, open_a, 3_000_000_000u64)
+    assert should_play(mut st, open_a, 3_200_000_000u64) is .None
+    assert should_play(mut st, open_a, 3_400_000_000u64) is .Some("open")
+}
+
+test "bchime: gain scaling and PCM encoding" {
+    let buf: audio.Buffer = render_cue("ws1", SoundParams {})
+    let quiet: audio.Buffer = apply_gain(move buf, 0.5)
+    assert peak_of(quiet) > 0.0f32
+    let pcm: Vec<u8> = pcm_i16(quiet)
+    assert pcm.len() == quiet.samples.len() * 2u64
+    let loud: audio.Buffer = apply_gain(quiet, 0.0)
+    assert peak_of(loud) == 0.0f32
+}

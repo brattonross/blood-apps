@@ -1,0 +1,167 @@
+namespace battune
+
+priv const VW: f64 = 1720.0
+priv const VH: f64 = 720.0
+priv const GRID_COLS: u64 = 112u64
+priv const GRID_ROWS: u64 = 46u64
+
+fn wfnum(v: f64) -> str {
+    let r: f64 = std.f64.round(v * 1000.0) / 1000.0
+    "${r}"
+}
+
+fn iround(v: f64) -> u64 {
+    if !std.f64.is_finite(v) || v <= 0.0 { 0u64 } else { std.f64.round(v).to_u64() }
+}
+
+fn field_at(n: noise.Noise, x: f64, y: f64, ox: f64, oy: f64) -> f32 {
+    let spec: noise.Fractal = noise.Fractal {
+        basis: noise.Basis.Perlin,
+        kind: noise.Sum.Fbm,
+        octaves: 4u32,
+        lacunarity: 2.0,
+        gain: 0.5,
+    }
+    let sx: f32 = (x * 0.0062 + ox).to_f32()
+    let sy: f32 = (y * 0.0112 + oy).to_f32()
+    n.fractal2(sx, sy, spec).value
+}
+
+fn push_segment(mut d: str, ax: f64, ay: f64, bx: f64, by: f64) {
+    let x0: u64 = iround(ax)
+    let y0: u64 = iround(ay)
+    let x1: u64 = iround(bx)
+    let y1: u64 = iround(by)
+    d.push("M${x0} ${y0}L${x1} ${y1}")
+}
+
+fn contour_path(vals: [f32], thr: f32, cols: u64, rows: u64, cw: f64, ch: f64) -> str {
+    let d: str = ""
+    for gy in 0..rows {
+        let y0: f64 = gy.to_f64() * ch
+        let y1: f64 = (gy + 1u64).to_f64() * ch
+        for gx in 0..cols {
+            let x0: f64 = gx.to_f64() * cw
+            let x1: f64 = (gx + 1u64).to_f64() * cw
+            let i0: u64 = gy * (cols + 1u64) + gx
+            let i1: u64 = i0 + 1u64
+            let i2: u64 = i0 + cols + 1u64
+            let i3: u64 = i2 + 1u64
+            let v00: f32 = vals[i0]
+            let v10: f32 = vals[i1]
+            let v11: f32 = vals[i3]
+            let v01: f32 = vals[i2]
+            let px: [f64; 4] = [0.0; 4]
+            let py: [f64; 4] = [0.0; 4]
+            let count: u64 = 0u64
+            if (v00 > thr) != (v10 > thr) {
+                let u: f64 = (thr - v00).to_f64() / (v10 - v00).to_f64()
+                px[count] = x0 + (x1 - x0) * u
+                py[count] = y0
+                count += 1u64
+            }
+            if (v10 > thr) != (v11 > thr) {
+                let u: f64 = (thr - v10).to_f64() / (v11 - v10).to_f64()
+                px[count] = x1
+                py[count] = y0 + (y1 - y0) * u
+                count += 1u64
+            }
+            if (v01 > thr) != (v11 > thr) {
+                let u: f64 = (thr - v11).to_f64() / (v01 - v11).to_f64()
+                px[count] = x1 + (x0 - x1) * u
+                py[count] = y1
+                count += 1u64
+            }
+            if (v00 > thr) != (v01 > thr) {
+                let u: f64 = (thr - v00).to_f64() / (v01 - v00).to_f64()
+                px[count] = x0
+                py[count] = y0 + (y1 - y0) * u
+                count += 1u64
+            }
+            if count >= 2u64 {
+                push_segment(mut d, px[0], py[0], px[1], py[1])
+            }
+            if count == 4u64 {
+                push_segment(mut d, px[2], py[2], px[3], py[3])
+            }
+        }
+    }
+    d
+}
+
+fn ring_svg(a: Attunement, pal: PaletteColors, cx: f64, cy: f64) -> str {
+    let out: str = ""
+    let gap: f64 = 30.0 - a.pulse * 7.0
+    let max_r: f64 = 1500.0
+    let ring_count: u64 = (max_r / gap).to_u64()
+    let accent_idx: u64 = 3u64 + (a.seed % 7u64)
+    let base_op: f64 = 0.30 + a.pulse * 0.28
+    let i: u64 = 1u64
+    while i <= ring_count {
+        let r: f64 = gap * i.to_f64()
+        if i == accent_idx {
+            out.push("<circle cx=\"${iround(cx)}\" cy=\"${iround(cy)}\" r=\"${iround(r)}\" fill=\"none\" stroke=\"${pal.accent_text}\" stroke-width=\"3\" stroke-opacity=\"${wfnum(0.72)}\"/>")
+        } else {
+            out.push("<circle cx=\"${iround(cx)}\" cy=\"${iround(cy)}\" r=\"${iround(r)}\" fill=\"none\" stroke=\"${pal.border}\" stroke-width=\"2\" stroke-opacity=\"${wfnum(base_op)}\"/>")
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn build_svg(a: Attunement, pal: PaletteColors) -> str {
+    let n: noise.Noise = noise.Noise { seed: a.seed.to_u32() }
+    let ox: f64 = ((a.seed % 997u64).to_f64() / 997.0) * 34.0
+    let oy: f64 = ((a.seed % 577u64).to_f64() / 577.0) * 26.0
+    let cols: u64 = GRID_COLS
+    let rows: u64 = GRID_ROWS
+    let cw: f64 = VW / cols.to_f64()
+    let ch: f64 = VH / rows.to_f64()
+    let vals: Vec<f32> = Vec.with_capacity((cols + 1u64) * (rows + 1u64))
+    for gy in 0..=rows {
+        for gx in 0..=cols {
+            vals.push(field_at(n, gx.to_f64() * cw, gy.to_f64() * ch, ox, oy))
+        }
+    }
+    let nlevels: u64 = 6u64 + (std.f64.round(a.energy * 5.0)).to_u64()
+    let cx: f64 = VW * 0.22
+    let cy: f64 = VH * 0.58
+    let glow_op: f64 = 0.10 + a.pulse * 0.22
+    let glow_rx: u64 = 520u64 + (a.energy * 260.0).to_u64()
+    let glow_ry: u64 = 340u64 + (a.energy * 180.0).to_u64()
+    let logo_h: f64 = 112.0 + a.energy * 26.0
+    let logo_s: f64 = logo_h / 450.54
+    let logo_op: f64 = 0.18 + a.pulse * 0.14
+    let ring_op: f64 = 0.35 + a.energy * 0.20
+    let grain_op: f64 = 0.045 + a.saturation * 0.012
+    let svg: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"3440\" height=\"1440\" viewBox=\"0 0 1720 720\">\n"
+    svg.push("<defs>\n")
+    svg.push("<linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"0.6\" y2=\"1\"><stop offset=\"0\" stop-color=\"${pal.bg}\"/><stop offset=\"0.55\" stop-color=\"${pal.surface}\"/><stop offset=\"1\" stop-color=\"${pal.bg_dim}\"/></linearGradient>\n")
+    svg.push("<radialGradient id=\"glow\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"${pal.accent}\" stop-opacity=\"${wfnum(glow_op)}\"/><stop offset=\"0.55\" stop-color=\"${pal.accent}\" stop-opacity=\"${wfnum(glow_op * 0.35)}\"/><stop offset=\"1\" stop-color=\"${pal.accent}\" stop-opacity=\"0\"/></radialGradient>\n")
+    svg.push("<radialGradient id=\"corner\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"${pal.accent_text}\" stop-opacity=\"${wfnum(ring_op * 0.55)}\"/><stop offset=\"1\" stop-color=\"${pal.accent_text}\" stop-opacity=\"0\"/></radialGradient>\n")
+    svg.push("<filter id=\"grain\" x=\"0%\" y=\"0%\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.85\" numOctaves=\"2\" seed=\"${a.seed % 100u64}\" stitchTiles=\"stitch\" result=\"n\"/><feColorMatrix in=\"n\" type=\"saturate\" values=\"0\"/></filter>\n")
+    svg.push("</defs>\n")
+    svg.push("<rect width=\"1720\" height=\"720\" fill=\"url(#bg)\"/>\n")
+    svg.push("<ellipse cx=\"${iround(cx + 180.0)}\" cy=\"${iround(cy)}\" rx=\"${glow_rx}\" ry=\"${glow_ry}\" fill=\"url(#glow)\"/>\n")
+    svg.push("<ellipse cx=\"${iround(VW * 0.82)}\" cy=\"${iround(VH * 0.22)}\" rx=\"560\" ry=\"420\" fill=\"url(#corner)\"/>\n")
+    let li: u64 = 0u64
+    while li < nlevels {
+        let t: f64 = -0.44 + (li.to_f64() + 0.5) * (0.88 / nlevels.to_f64())
+        let d: str = contour_path(vals.view_of(), t.to_f32(), cols, rows, cw, ch)
+        if d.len() > 0u64 {
+            let accent_line: bool = (li % 2u64) == 0u64
+            if accent_line {
+                svg.push("<path d=\"${d}\" fill=\"none\" stroke=\"${pal.accent_text}\" stroke-opacity=\"${wfnum(0.16 + a.pulse * 0.20)}\" stroke-width=\"2\" stroke-linecap=\"round\"/>\n")
+            } else {
+                svg.push("<path d=\"${d}\" fill=\"none\" stroke=\"${pal.accent}\" stroke-opacity=\"${wfnum(0.14 + a.energy * 0.12)}\" stroke-width=\"2\" stroke-linecap=\"round\"/>\n")
+            }
+        }
+        li += 1u64
+    }
+    svg.push(ring_svg(a, pal, cx, cy))
+    svg.push("\n")
+    svg.push("<g transform=\"translate(${iround(cx)} ${iround(cy)}) scale(${wfnum(logo_s)}) translate(-512 -522.75)\"><path d=\"M 494.75 307.36 A 20 20 0 0 1 529.25 307.36 L 648.24 510 A 158 158 0 1 1 375.76 510 Z\" fill=\"${pal.accent}\" fill-opacity=\"${wfnum(logo_op)}\"/></g>\n")
+    svg.push("<rect width=\"1720\" height=\"720\" filter=\"url(#grain)\" opacity=\"${wfnum(grain_op)}\"/>\n")
+    svg.push("</svg>\n")
+    svg
+}

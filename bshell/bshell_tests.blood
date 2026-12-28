@@ -31,6 +31,9 @@ test "options and parsers" {
     assert parse_accent("\n") == "f9a959"
     assert parse_submap("default\n") == ""
     assert parse_submap(" resize\n") == "RESIZE"
+    assert parse_motion_flag("on\n")
+    assert !parse_motion_flag("off\n")
+    assert !parse_motion_flag("")
 }
 
 test "palette and workspace status parsing" {
@@ -39,6 +42,9 @@ test "palette and workspace status parsing" {
     assert palette_theme_text(pal).contains("accent=#f9a959")
     let ws: str = "workspace 1 (1) on monitor HDMI-A-1:\n\twindows: 4\n\nworkspace 2 (2) on monitor HDMI-A-1:\n\twindows: 1\n\nworkspace 4 (4) on monitor HDMI-A-1:\n\twindows: 0\n\n"
     assert parse_workspace_mask(ws) == "1100000000"
+    assert parse_workspace_windows("workspace 3 (3) on monitor HDMI-A-1:\n\tmonitorID: 0\n\twindows: 0\n") == 0u64
+    assert parse_workspace_windows("workspace 1 (1) on monitor HDMI-A-1:\n\twindows: 3\n") == 3u64
+    assert parse_workspace_windows("nope") == 0u64
 }
 
 test "weather, tailscale, bluetooth, wifi and media parsing" {
@@ -110,4 +116,24 @@ test "media art loads from filename and reports missing files" {
         let missing: Vec<u8> = std.bytes.of_str("${root}/missing.png")
         assert BShellTestShim.load_art(missing.view_of()) == 1i32
     }
+}
+
+test "attunement theme lines feed bar glass state" {
+    let text: str = "{\"enabled\":true,\"energy\":0.72,\"pulse\":0.58,\"seed\":12345}"
+    let lines: str = attunement_theme_lines(text)
+    assert lines.contains("attune=1")
+    assert lines.contains("energy=0.72")
+    assert lines.contains("pulse=0.58")
+    assert lines.contains("seed=12345")
+    let ctx_text: str = "{\"enabled\":true,\"context\":\"deep-work\",\"mood\":\"lit\",\"sky_elevation\":4.0,\"sky_warmth\":0.3}"
+    let ctx_lines: str = attunement_theme_lines(ctx_text)
+    assert ctx_lines.contains("context=deep-work")
+    assert ctx_lines.contains("mood=lit")
+    assert ctx_lines.contains("sky_elevation=4.0")
+    assert ctx_lines.contains("sky_warmth=0.3")
+    let off: str = attunement_theme_lines("{\"enabled\":false}")
+    assert off.contains("attune=0")
+    assert json_bool("{\"enabled\":true}", "enabled") is .Some(true)
+    assert json_bool("{\"enabled\":false}", "enabled") is .Some(false)
+    assert json_bool("{}", "enabled") is .None
 }

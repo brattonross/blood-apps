@@ -1,0 +1,17 @@
+Package {
+    name: "bchime"
+    version: "0.1.0"
+    entry: "bchime.main"
+    caps: [.Fs, .Process, .Env, .Clock, .Stdio]
+    test_caps: [.Fs, .Process, .Env, .Clock, .Stdio]
+    deps: [Dep { name: "audio.sfx", source: .Blood, caps: [.Fs] }]
+    grants: [Grant { via: ["audio.sfx", "audio"], caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["bplay_pcm_*"]
+        linux: Link {
+            c_sources: ["alsa_shim.c"]
+            libs: ["asound"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}

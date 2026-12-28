@@ -108,6 +108,10 @@ typedef struct {
     GtkWidget *sys_cpu_label;
     GtkWidget *sys_mem_label;
     GtkWidget *sys_temp_label;
+    GtkWidget *sys_sparks[3];
+    double sys_hist[3][32];
+    int sys_hist_len[3];
+    int sys_hist_pos[3];
     char *media_art_path;
     char *clock_date_text;
     char *clock_time_text;
@@ -118,6 +122,16 @@ typedef struct {
     int audio_last_volume;
     int audio_last_muted;
     int audio_last_mic_muted;
+    GtkWidget *placard_window;
+    GtkWidget *placard_bg;
+    GtkWidget *placard_kicker;
+    GtkWidget *placard_title;
+    GtkWidget *placard_sub;
+    GtkWidget *placard_meta;
+    int ws_windows;
+    int ws_windows_known;
+    int placard_shown;
+    int placard_hide;
     GtkWidget *sess_window;
     GtkWidget *sess_card;
     GtkWidget *sess_buttons[5];
@@ -135,6 +149,26 @@ typedef struct {
     GCancellable *ipc_cancel;
     char socket_path[256];
     int destroying;
+    double energy;
+    double pulse;
+    double seed;
+    int attune_on;
+    int reduced;
+    char context[32];
+    char mood[24];
+    double sky_elevation;
+    double sky_warmth;
+    double sky_saturation;
+    double sky_lightness;
+    double sky_accent;
+    int posture;
+    int bar_hover;
+    double posture_vis;
+    guint vis_timer;
+    GtkWidget *bar_content;
+    GtkWidget *context_pill;
+    GtkWidget *context_label;
+    GtkWidget *sky_arc;
     char *hypr_socket;
     GThread *hypr_thread;
     gint hypr_stop;
@@ -173,6 +207,9 @@ static const char *DEFAULT_ICON_FONT = "OpenMono Nerd 18";
 
 static void start_hypr_watcher(Bshell *b);
 static void apply_workspace_state(Bshell *b);
+static void apply_placard(Bshell *b);
+static void refresh_placard_text(Bshell *b);
+static GtkWidget *make_label(const char *text, const char *cls);
 
 static void set_err(char *err, size_t cap, const char *msg) {
     if (err == NULL || cap == 0) return;
@@ -356,8 +393,11 @@ static void build_css(Bshell *b) {
     GString *css = g_string_new("");
     g_string_append(css, "window { background-color: transparent; }\n");
     g_string_append(css, ".popup-bg { background-color: transparent; }\n");
-    g_string_append(css, ".session-bg { background-color: rgba(5,2,3,0.72); }\n");
-    g_string_append_printf(css, ".card-shell { border-radius: 8px; box-shadow: 0 18px 48px rgba(0,0,0,0.65), 0 0 32px rgba(%d,%d,%d,0.12); }\n",
+    {
+        BshColor veil = mix_color(b->bg, (BshColor){ 0, 0, 0 }, 0.35);
+        g_string_append_printf(css, ".session-bg { background-color: rgba(%d,%d,%d,0.56); }\n", veil.r, veil.g, veil.b);
+    }
+    g_string_append_printf(css, ".card-shell { border-radius: 10px; box-shadow: 0 16px 44px rgba(0,0,0,0.50), 0 0 28px rgba(%d,%d,%d,0.16); }\n",
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append(css, ".bar { background: none; border: none; box-shadow: none; padding-left: 16px; padding-right: 16px; }\n");
     append_base_font_css(css, b->font_family, b->font_size, b->fg);
@@ -366,14 +406,30 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, "button:hover { background-color: rgba(%d,%d,%d,0.20); border-radius: 3px; }\n",
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".slash { font-family: \"Anton\"; font-size: 17px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".ws { min-width: 26px; min-height: 25px; border-radius: 3px; font-family: \"Anton\"; font-size: 15px; color: #%02x%02x%02x; border: 1px solid rgba(%d,%d,%d,0.45); background-color: rgba(%d,%d,%d,%.3f); }\n",
-        b->muted.r, b->muted.g, b->muted.b, b->border.r, b->border.g, b->border.b, b->bg.r, b->bg.g, b->bg.b, dark ? 0.48 : 0.3);
-    g_string_append_printf(css, ".ws.occupied { color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,%.3f); border-color: rgba(%d,%d,%d,0.70); }\n",
-        b->fg.r, b->fg.g, b->fg.b, b->surface.r, b->surface.g, b->surface.b, 0.85, b->border.r, b->border.g, b->border.b);
-    g_string_append_printf(css, ".ws.empty { color: #%02x%02x%02x; background-color: transparent; border-color: rgba(%d,%d,%d,0.35); }\n",
+    g_string_append_printf(css, ".ctx-pill { background-color: rgba(%d,%d,%d,0.10); border: 1px solid rgba(%d,%d,%d,0.26); border-radius: 8px; padding: 2px 8px; }\n",
+        b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
+    {
+        BshColor accent_text = mix_color(b->accent, b->fg, 0.30);
+        g_string_append_printf(css, ".ctx-dot { font-family: \"OpenMono\"; font-size: 8px; color: #%02x%02x%02x; }\n", accent_text.r, accent_text.g, accent_text.b);
+    }
+    g_string_append_printf(css, ".ctx-name { font-family: \"OpenMono\"; font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
+    g_string_append_printf(css, ".place-kicker { font-family: \"Anton\"; font-size: 12px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
+    g_string_append_printf(css, ".place-title { font-family: \"Anton\"; font-size: 40px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
+    g_string_append_printf(css, ".place-sub { font-family: \"OpenMono Kinky\"; font-size: 13px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
+    g_string_append_printf(css, ".place-key { background-color: rgba(%d,%d,%d,0.14); border: 1px solid rgba(%d,%d,%d,0.34); border-radius: 5px; padding: 3px 7px; }\n",
+        b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
+    g_string_append_printf(css, ".place-key-text { font-family: \"OpenMono\"; font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
+    g_string_append_printf(css, ".place-hint { font-family: \"OpenMono\"; font-size: 10px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
+    g_string_append_printf(css, ".place-meta { font-family: \"OpenMono\"; font-size: 10px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
+    g_string_append_printf(css, ".ws { min-width: 26px; min-height: 25px; border-radius: 5px; font-family: \"Anton\"; font-size: 15px; color: #%02x%02x%02x; border: 1px solid rgba(%d,%d,%d,0.38); background-color: rgba(%d,%d,%d,%.3f); }\n",
+        b->muted.r, b->muted.g, b->muted.b, b->border.r, b->border.g, b->border.b, b->bg.r, b->bg.g, b->bg.b, dark ? 0.24 : 0.22);
+    g_string_append_printf(css, ".ws.occupied { color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,%.3f); border-color: rgba(%d,%d,%d,0.55); }\n",
+        b->fg.r, b->fg.g, b->fg.b, b->surface.r, b->surface.g, b->surface.b, dark ? 0.38 : 0.42, b->border.r, b->border.g, b->border.b);
+    g_string_append_printf(css, ".ws.empty { color: #%02x%02x%02x; background-color: transparent; border-color: rgba(%d,%d,%d,0.28); }\n",
         b->muted.r, b->muted.g, b->muted.b, b->border.r, b->border.g, b->border.b);
-    g_string_append_printf(css, ".ws.active { color: #%02x%02x%02x; background-color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
+    g_string_append_printf(css, ".ws.active { color: #%02x%02x%02x; background-color: #%02x%02x%02x; border-color: #%02x%02x%02x; box-shadow: 0 0 10px rgba(%d,%d,%d,0.32); }\n",
         b->accent_fg.r, b->accent_fg.g, b->accent_fg.b,
+        b->accent.r, b->accent.g, b->accent.b,
         b->accent.r, b->accent.g, b->accent.b,
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".ws:hover { background-color: rgba(%d,%d,%d,0.30); color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
@@ -384,13 +440,13 @@ static void build_css(Bshell *b) {
         b->fg.r, b->fg.g, b->fg.b, b->bg.r, b->bg.g, b->bg.b);
     g_string_append_printf(css, ".battery { color: #%02x%02x%02x; font-size: 11px; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append(css, ".icon { font-family: \"OpenMono Nerd\"; font-size: 15px; }\n");
-    g_string_append_printf(css, ".right-cluster { background-color: rgba(%d,%d,%d,%.3f); border: none; border-radius: 4px; }\n",
-        b->bg.r, b->bg.g, b->bg.b, dark ? 0.45 : 0.3);
-    g_string_append_printf(css, ".clock { padding: 0 11px; min-height: 28px; border: none; border-radius: 4px; background: transparent; }\n");
+    g_string_append_printf(css, ".right-cluster { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.38); border-radius: 7px; }\n",
+        b->bg.r, b->bg.g, b->bg.b, dark ? 0.34 : 0.40, b->border.r, b->border.g, b->border.b);
+    g_string_append_printf(css, ".clock { padding: 0 11px; min-height: 28px; border: none; border-radius: 6px; background: transparent; }\n");
     g_string_append_printf(css, ".clock-date { font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".clock-slash { font-family: \"Anton\"; font-size: 12px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".clock-time { font-family: \"Anton\"; font-size: 18px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".clock:hover { background-color: rgba(%d,%d,%d,0.24); }\n",
+    g_string_append_printf(css, ".clock:hover { background-color: rgba(%d,%d,%d,0.16); }\n",
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".clock.active { background-color: #%02x%02x%02x; color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
@@ -404,15 +460,15 @@ static void build_css(Bshell *b) {
     g_string_append(css, ".mono { font-family: \"OpenMono\"; }\n");
     g_string_append(css, ".bold { font-weight: 700; }\n");
     g_string_append_printf(css, ".cal-date { color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".weather-box { background-color: rgba(%d,%d,%d,0.07); border: 1px solid rgba(%d,%d,%d,0.20); border-left: 3px solid #%02x%02x%02x; border-radius: 3px; padding: 11px 12px; }\n",
-        b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
+    g_string_append_printf(css, ".weather-box { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.24); border-left: 2px solid #%02x%02x%02x; border-radius: 7px; padding: 11px 12px; }\n",
+        b->surface.r, b->surface.g, b->surface.b, dark ? 0.30 : 0.38, b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".weather-icon { font-family: \"OpenMono Nerd\"; font-size: 36px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".weather-temp { font-family: \"Anton\"; font-size: 32px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".weather-desc { font-family: \"OpenMono Kinky\"; font-size: 12px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".weather-hl { font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".cal-month { font-family: \"Anton\"; font-size: 18px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".cal-nav { min-width: 28px; min-height: 28px; border-radius: 3px; border: 1px solid rgba(%d,%d,%d,0.50); background-color: rgba(%d,%d,%d,%.3f); font-family: \"OpenMono\"; font-size: 18px; color: #%02x%02x%02x; }\n",
-        b->border.r, b->border.g, b->border.b, b->bg.r, b->bg.g, b->bg.b, dark ? 0.4 : 0.25, b->muted.r, b->muted.g, b->muted.b);
+    g_string_append_printf(css, ".cal-nav { min-width: 28px; min-height: 28px; border-radius: 6px; border: 1px solid rgba(%d,%d,%d,0.36); background-color: rgba(%d,%d,%d,%.3f); font-family: \"OpenMono\"; font-size: 18px; color: #%02x%02x%02x; }\n",
+        b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, dark ? 0.32 : 0.38, b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".cal-nav:hover { background-color: #%02x%02x%02x; color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".cal-head { font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
@@ -420,12 +476,12 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, ".cal-weekend { color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".cal-today { background-color: #%02x%02x%02x; color: #%02x%02x%02x; border-radius: 2px; font-family: \"Anton\"; font-size: 16px; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
-    g_string_append_printf(css, ".icon-btn { min-width: 30px; min-height: 30px; border-radius: 3px; border: 1px solid rgba(%d,%d,%d,0.50); background-color: rgba(%d,%d,%d,%.3f); color: #%02x%02x%02x; }\n",
-        b->border.r, b->border.g, b->border.b, b->bg.r, b->bg.g, b->bg.b, dark ? 0.4 : 0.25, b->muted.r, b->muted.g, b->muted.b);
+    g_string_append_printf(css, ".icon-btn { min-width: 30px; min-height: 30px; border-radius: 6px; border: 1px solid rgba(%d,%d,%d,0.36); background-color: rgba(%d,%d,%d,%.3f); color: #%02x%02x%02x; }\n",
+        b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, dark ? 0.32 : 0.38, b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".icon-btn:hover { background-color: #%02x%02x%02x; color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b, b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".tile { min-height: 78px; padding: 10px; border: 1px solid rgba(%d,%d,%d,0.40); border-radius: 4px; background-color: rgba(%d,%d,%d,%.3f); color: #%02x%02x%02x; }\n",
-        b->border.r, b->border.g, b->border.b, b->bg.r, b->bg.g, b->bg.b, dark ? 0.55 : 0.35, b->fg.r, b->fg.g, b->fg.b);
+    g_string_append_printf(css, ".tile { min-height: 78px; padding: 10px; border: 1px solid rgba(%d,%d,%d,0.32); border-radius: 7px; background-color: rgba(%d,%d,%d,%.3f); color: #%02x%02x%02x; }\n",
+        b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, dark ? 0.30 : 0.38, b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".tile:hover { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.12); }\n", b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".tile.tile-on { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.14); }\n", b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".tile.tile-alert { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.12); }\n", b->alert.r, b->alert.g, b->alert.b, b->alert.r, b->alert.g, b->alert.b);
@@ -441,8 +497,8 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, ".media-kicker { font-family: \"Anton\"; font-size: 10px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".media-art { border-radius: 3px; }\n");
     g_string_append_printf(css, ".alert-icon { color: #%02x%02x%02x; }\n", b->alert.r, b->alert.g, b->alert.b);
-    g_string_append_printf(css, ".row { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.38); border-left: 3px solid rgba(%d,%d,%d,0.78); border-radius: 3px; padding: 9px 11px; }\n",
-        b->bg.r, b->bg.g, b->bg.b, dark ? 0.55 : 0.35, b->border.r, b->border.g, b->border.b, b->accent.r, b->accent.g, b->accent.b);
+    g_string_append_printf(css, ".row { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.30); border-left: 2px solid rgba(%d,%d,%d,0.72); border-radius: 6px; padding: 9px 11px; }\n",
+        b->surface.r, b->surface.g, b->surface.b, dark ? 0.26 : 0.34, b->border.r, b->border.g, b->border.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".row-icon-wrap { background-color: rgba(%d,%d,%d,0.12); border: 1px solid rgba(%d,%d,%d,0.32); border-radius: 3px; min-width: 34px; min-height: 34px; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".row-title { font-size: 9px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
@@ -460,8 +516,8 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, ".media-icon-wrap { background-color: rgba(%d,%d,%d,0.12); border: 1px solid rgba(%d,%d,%d,0.32); border-radius: 3px; min-width: 44px; min-height: 44px; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".media-icon { font-family: \"OpenMono Nerd\"; font-size: 21px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".media-btn { min-width: 28px; min-height: 28px; border-radius: 3px; border: 1px solid rgba(%d,%d,%d,0.42); background-color: rgba(%d,%d,%d,0.35); color: #%02x%02x%02x; }\n",
-        b->border.r, b->border.g, b->border.b, b->bg.r, b->bg.g, b->bg.b, b->muted.r, b->muted.g, b->muted.b);
+    g_string_append_printf(css, ".media-btn { min-width: 28px; min-height: 28px; border-radius: 6px; border: 1px solid rgba(%d,%d,%d,0.38); background-color: rgba(%d,%d,%d,0.30); color: #%02x%02x%02x; }\n",
+        b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".media-play-btn { background-color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".media-play { color: #%02x%02x%02x; font-size: 19px; }\n", b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
@@ -480,12 +536,12 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, "scale slider { border-radius: 2px; background-color: #%02x%02x%02x; border: 2px solid #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->bg.r, b->bg.g, b->bg.b);
     g_string_append_printf(css, ".deck-header { font-family: \"Anton\"; font-size: 20px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".deck-close { min-width: 28px; min-height: 28px; border-radius: 3px; border: 1px solid rgba(%d,%d,%d,0.45); font-family: \"OpenMono\"; font-size: 17px; color: #%02x%02x%02x; }\n",
+    g_string_append_printf(css, ".deck-close { min-width: 28px; min-height: 28px; border-radius: 6px; border: 1px solid rgba(%d,%d,%d,0.42); font-family: \"OpenMono\"; font-size: 17px; color: #%02x%02x%02x; }\n",
         b->border.r, b->border.g, b->border.b, b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".deck-close:hover { background-color: #%02x%02x%02x; border-color: #%02x%02x%02x; color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
-    g_string_append_printf(css, ".tabs { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.40); border-radius: 4px; padding: 3px; }\n",
-        b->bg.r, b->bg.g, b->bg.b, dark ? 0.55 : 0.35, b->border.r, b->border.g, b->border.b);
+    g_string_append_printf(css, ".tabs { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.34); border-radius: 7px; padding: 3px; }\n",
+        b->surface.r, b->surface.g, b->surface.b, dark ? 0.28 : 0.36, b->border.r, b->border.g, b->border.b);
     g_string_append_printf(css, ".tab { min-height: 28px; padding: 4px 8px; border-radius: 3px; font-family: \"Anton\"; font-size: 13px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".tab:hover { background-color: rgba(%d,%d,%d,0.18); color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->fg.r, b->fg.g, b->fg.b);
@@ -493,8 +549,8 @@ static void build_css(Bshell *b) {
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
     g_string_append_printf(css, ".tab.tab-active:hover { background-color: #%02x%02x%02x; color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
-    g_string_append_printf(css, ".mini-stat { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.35); border-radius: 3px; padding: 8px 10px; }\n",
-        b->bg.r, b->bg.g, b->bg.b, dark ? 0.50 : 0.30, b->border.r, b->border.g, b->border.b);
+    g_string_append_printf(css, ".mini-stat { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.30); border-radius: 6px; padding: 8px 10px; }\n",
+        b->surface.r, b->surface.g, b->surface.b, dark ? 0.28 : 0.36, b->border.r, b->border.g, b->border.b);
     g_string_append_printf(css, ".mini-label { font-size: 9px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".mini-value { font-family: \"Anton\"; font-size: 18px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".media-big-icon { font-family: \"OpenMono Nerd\"; font-size: 64px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
@@ -507,8 +563,8 @@ static void build_css(Bshell *b) {
         b->bg.r, b->bg.g, b->bg.b, b->border.r, b->border.g, b->border.b);
     g_string_append_printf(css, ".media-progress progress { background-color: #%02x%02x%02x; min-height: 5px; border-radius: 0; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".media-time { font-family: \"OpenMono\"; font-size: 11px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
-    g_string_append_printf(css, ".media-btn-big { min-width: 44px; min-height: 44px; border-radius: 4px; border: 1px solid rgba(%d,%d,%d,0.48); background-color: rgba(%d,%d,%d,0.40); color: #%02x%02x%02x; }\n",
-        b->border.r, b->border.g, b->border.b, b->bg.r, b->bg.g, b->bg.b, b->fg.r, b->fg.g, b->fg.b);
+    g_string_append_printf(css, ".media-btn-big { min-width: 44px; min-height: 44px; border-radius: 7px; border: 1px solid rgba(%d,%d,%d,0.42); background-color: rgba(%d,%d,%d,0.32); color: #%02x%02x%02x; }\n",
+        b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".media-play-big { background-color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".media-play-icon { font-size: 25px; color: #%02x%02x%02x; }\n", b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
@@ -583,22 +639,207 @@ static void bsh_grain(cairo_t *cr, double x, double y, double w, double h, unsig
     }
 }
 
+static int bsh_is_dark(Bshell *b) {
+    return ((b->bg.r * 299 + b->bg.g * 587 + b->bg.b * 114) < 128000);
+}
+
+static void bsh_glint(Bshell *b, cairo_t *cr, double x, double y, double w, double h, double t, double base) {
+    double on = b->attune_on ? 1.0 : 0.35;
+    BshColor hi = mix_color(b->accent, b->fg, 0.28);
+    for (int k = 0; k < 2; k++) {
+        double phase = t * (0.045 + 0.018 * k) + b->seed * (0.011 + 0.013 * k);
+        double cx = x + w * (0.5 + 0.34 * sin(phase + k * 2.3));
+        double cy = y + h * (0.52 + 0.16 * cos(phase * 0.8 + k * 1.7));
+        double rad = h * (1.7 + 0.5 * k) + w * 0.16;
+        cairo_pattern_t *rg = cairo_pattern_create_radial(cx, cy, 0.0, cx, cy, rad);
+        double a = base * (0.7 + b->pulse * 0.9 + b->energy * 0.35) * on * (k == 0 ? 1.0 : 0.6);
+        cairo_pattern_add_color_stop_rgba(rg, 0.0, hi.r / 255.0, hi.g / 255.0, hi.b / 255.0, a);
+        cairo_pattern_add_color_stop_rgba(rg, 0.5, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, a * 0.45);
+        cairo_pattern_add_color_stop_rgba(rg, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+        cairo_set_source(cr, rg);
+        cairo_paint(cr);
+        cairo_pattern_destroy(rg);
+    }
+}
+
+static void bsh_ribbon(Bshell *b, cairo_t *cr, double x, double y, double w, double h, double t, int which, double alpha) {
+    double on = b->attune_on ? 1.0 : 0.35;
+    double amp = h * (0.20 + 0.14 * b->pulse);
+    int steps = 96;
+    cairo_new_path(cr);
+    for (int i = 0; i <= steps; i++) {
+        double u = (double)i / (double)steps;
+        double px = x + u * w;
+        double ph = u * 5.2 + t * (0.10 + 0.05 * b->pulse) + b->seed * 0.02 + which * 2.7;
+        double py = y + h * 0.52
+            + sin(ph) * amp * (0.6 + 0.35 * sin(u * 3.1 - t * 0.06 + which))
+            + sin(ph * 1.9 + 1.3) * h * 0.05;
+        if (i == 0) cairo_move_to(cr, px, py);
+        else cairo_line_to(cr, px, py);
+    }
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_source_rgba(cr, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, alpha * on);
+    cairo_stroke(cr);
+}
+
+static void bsh_apply_bar_vis(Bshell *b) {
+    if (b == NULL) return;
+    if (b->bar_content != NULL) gtk_widget_set_opacity(b->bar_content, b->posture_vis);
+    if (b->bar_bg != NULL) gtk_widget_queue_draw(b->bar_bg);
+}
+
+static double bsh_vis_target(Bshell *b) {
+    if (b == NULL) return 1.0;
+    if (b->posture == 0 || b->bar_hover) return 1.0;
+    if (b->posture == 1) return 0.45;
+    return 0.0;
+}
+
+static gboolean bsh_vis_tick(gpointer data) {
+    Bshell *b = (Bshell *)data;
+    if (b == NULL || b->closed) return G_SOURCE_REMOVE;
+    double target = bsh_vis_target(b);
+    double step = 0.22;
+    if (b->posture_vis < target) {
+        b->posture_vis += step;
+        if (b->posture_vis >= target - 0.002) b->posture_vis = target;
+    } else if (b->posture_vis > target) {
+        b->posture_vis -= step;
+        if (b->posture_vis <= target + 0.002) b->posture_vis = target;
+    }
+    bsh_apply_bar_vis(b);
+    if (fabs(b->posture_vis - target) < 0.001) {
+        b->vis_timer = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void bsh_update_posture_visibility(Bshell *b) {
+    if (b == NULL) return;
+    double target = bsh_vis_target(b);
+    if (b->reduced) {
+        if (b->vis_timer != 0) { g_source_remove(b->vis_timer); b->vis_timer = 0; }
+        b->posture_vis = target;
+        bsh_apply_bar_vis(b);
+        return;
+    }
+    if (fabs(target - b->posture_vis) < 0.002) {
+        b->posture_vis = target;
+        bsh_apply_bar_vis(b);
+        return;
+    }
+    if (b->vis_timer == 0) b->vis_timer = g_timeout_add(33u, bsh_vis_tick, b);
+}
+
+static void draw_sky_arc_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
+    (void)area;
+    Bshell *b = (Bshell *)user_data;
+    double w = (double)width;
+    double h = (double)height;
+    double cx = w * 0.5;
+    double cy = h - 4.0;
+    double r = w * 0.5 - 5.0;
+    if (r < 4.0) return;
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_source_rgba(cr, b->border.r / 255.0, b->border.g / 255.0, b->border.b / 255.0, 0.55);
+    cairo_set_line_width(cr, 1.0);
+    cairo_move_to(cr, 1.5, cy);
+    cairo_line_to(cr, w - 1.5, cy);
+    cairo_stroke(cr);
+    cairo_set_source_rgba(cr, b->border.r / 255.0, b->border.g / 255.0, b->border.b / 255.0, 0.70);
+    cairo_set_line_width(cr, 1.2);
+    cairo_arc(cr, cx, cy, r, BSH_PI, 2.0 * BSH_PI);
+    cairo_stroke(cr);
+    cairo_set_source_rgba(cr, b->muted.r / 255.0, b->muted.g / 255.0, b->muted.b / 255.0, 0.55);
+    cairo_set_line_width(cr, 1.0);
+    cairo_move_to(cr, cx - r, cy - 2.0);
+    cairo_line_to(cr, cx - r, cy + 2.0);
+    cairo_stroke(cr);
+    cairo_move_to(cr, cx + r, cy - 2.0);
+    cairo_line_to(cr, cx + r, cy + 2.0);
+    cairo_stroke(cr);
+    double e = b->sky_elevation;
+    if (!isfinite(e)) e = 0.0;
+    if (e < -18.0) e = -18.0;
+    if (e > 18.0) e = 18.0;
+    double p = (e + 18.0) / 36.0;
+    double ang = BSH_PI + p * BSH_PI;
+    double sx = cx + r * cos(ang);
+    double sy = cy + r * sin(ang);
+    int day = e >= -6.0;
+    BshColor accent_text = mix_color(b->accent, b->fg, 0.30);
+    BshColor sun = day ? mix_color(accent_text, b->accent, 0.35)
+                       : mix_color(accent_text, b->fg, 0.22);
+    cairo_pattern_t *rg = cairo_pattern_create_radial(sx, sy, 0.0, sx, sy, 9.0);
+    cairo_pattern_add_color_stop_rgba(rg, 0.0, sun.r / 255.0, sun.g / 255.0, sun.b / 255.0, 0.50);
+    cairo_pattern_add_color_stop_rgba(rg, 1.0, sun.r / 255.0, sun.g / 255.0, sun.b / 255.0, 0.0);
+    cairo_set_source(cr, rg);
+    cairo_arc(cr, sx, sy, 9.0, 0.0, 2.0 * BSH_PI);
+    cairo_fill(cr);
+    cairo_pattern_destroy(rg);
+    cairo_set_source_rgba(cr, sun.r / 255.0, sun.g / 255.0, sun.b / 255.0, 0.98);
+    cairo_arc(cr, sx, sy, 3.1, 0.0, 2.0 * BSH_PI);
+    cairo_fill(cr);
+    if (!day) {
+        cairo_set_source_rgba(cr, b->surface.r / 255.0, b->surface.g / 255.0, b->surface.b / 255.0, 0.96);
+        cairo_arc(cr, sx + 1.7, sy - 1.2, 2.6, 0.0, 2.0 * BSH_PI);
+        cairo_fill(cr);
+    }
+}
+
 static void draw_bar_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
     (void)area;
     Bshell *b = (Bshell *)user_data;
     double w = (double)width;
     double h = (double)height;
-    cairo_set_source_rgba(cr, (double)b->bar_fill.r / 255.0, (double)b->bar_fill.g / 255.0, (double)b->bar_fill.b / 255.0, 0.97);
+    double t = b->seed * 1.9 + (double)b->energy * 3.0;
+    int dark = bsh_is_dark(b);
+    double vis = b->posture_vis;
+    if (vis < 0.0) vis = 0.0;
+    if (vis > 1.0) vis = 1.0;
+    double dim = 0.30 + 0.70 * vis;
+    BshColor top = mix_color(b->bg, b->surface, 0.62);
+    BshColor bot = mix_color(b->bg, b->fg, 0.035);
+    double a_top = (dark ? 0.66 : 0.72) * dim;
+    double a_bot = (dark ? 0.54 : 0.62) * dim;
+    cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, h);
+    cairo_pattern_add_color_stop_rgba(pat, 0.0, top.r / 255.0, top.g / 255.0, top.b / 255.0, a_top);
+    cairo_pattern_add_color_stop_rgba(pat, 1.0, bot.r / 255.0, bot.g / 255.0, bot.b / 255.0, a_bot);
+    cairo_set_source(cr, pat);
     cairo_rectangle(cr, 0.0, 0.0, w, h);
     cairo_fill(cr);
+    cairo_pattern_destroy(pat);
     cairo_save(cr);
     cairo_rectangle(cr, 0.0, 0.0, w, h);
     cairo_clip(cr);
-    bsh_grain(cr, 0.0, 0.0, w, h, 421u, width * height / 160 + 120, 0.055);
-    cairo_restore(cr);
-    cairo_set_source_rgba(cr, (double)b->accent.r / 255.0, (double)b->accent.g / 255.0, (double)b->accent.b / 255.0, 0.95);
-    cairo_rectangle(cr, 0.0, h - 2.0, w, 2.0);
+    bsh_glint(b, cr, 0.0, 0.0, w, h, t, 0.055 * dim);
+    bsh_ribbon(b, cr, 0.0, 0.0, w, h, t, 0, (0.10 + b->energy * 0.10) * dim);
+    bsh_ribbon(b, cr, 0.0, 0.0, w, h, t, 1, (0.06 + b->pulse * 0.08) * dim);
+    bsh_grain(cr, 0.0, 0.0, w, h, 421u, width * height / 160 + 120, (dark ? 0.05 : 0.036) * dim);
+    cairo_set_source_rgba(cr, b->fg.r / 255.0, b->fg.g / 255.0, b->fg.b / 255.0, 0.09 * dim);
+    cairo_rectangle(cr, 0.0, 0.5, w, 1.0);
     cairo_fill(cr);
+    double on = (b->attune_on ? 1.0 : 0.4) * (0.35 + 0.65 * vis);
+    cairo_pattern_t *glow = cairo_pattern_create_linear(0.0, h - 8.0, 0.0, h);
+    cairo_pattern_add_color_stop_rgba(glow, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(glow, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, (0.05 + b->energy * 0.06) * on);
+    cairo_set_source(cr, glow);
+    cairo_rectangle(cr, 0.0, h - 8.0, w, 8.0);
+    cairo_fill(cr);
+    cairo_pattern_destroy(glow);
+    cairo_pattern_t *line = cairo_pattern_create_linear(0.0, 0.0, w, 0.0);
+    double la = (0.62 + b->pulse * 0.22) * on;
+    cairo_pattern_add_color_stop_rgba(line, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(line, 0.08, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, la * 0.35);
+    cairo_pattern_add_color_stop_rgba(line, 0.5, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, la);
+    cairo_pattern_add_color_stop_rgba(line, 0.92, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, la * 0.35);
+    cairo_pattern_add_color_stop_rgba(line, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_set_source(cr, line);
+    cairo_rectangle(cr, 0.0, h - 1.5, w, 1.5);
+    cairo_fill(cr);
+    cairo_pattern_destroy(line);
+    cairo_restore(cr);
 }
 
 static void draw_card_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
@@ -606,42 +847,251 @@ static void draw_card_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int he
     Bshell *b = (Bshell *)user_data;
     double w = (double)width;
     double h = (double)height;
-    BshColor card_top = mix_color(b->surface, b->accent, 0.06);
-    BshColor card_bottom = mix_color(b->surface, b->bg, 0.42);
-    BshColor card_border = mix_color(b->border, b->accent, 0.38);
-    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 8.0);
+    double t = b->seed * 1.9 + (double)b->energy * 3.0;
+    int dark = bsh_is_dark(b);
+    BshColor card_top = mix_color(b->surface, b->accent, 0.10);
+    BshColor card_bottom = mix_color(b->surface, b->bg, 0.44);
+    BshColor card_border = mix_color(b->border, b->accent, 0.35);
+    double a_top = dark ? 0.80 : 0.84;
+    double a_bot = dark ? 0.68 : 0.74;
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 10.0);
     cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, h);
-    cairo_pattern_add_color_stop_rgba(pat, 0.0, (double)card_top.r / 255.0, (double)card_top.g / 255.0, (double)card_top.b / 255.0, 0.985);
-    cairo_pattern_add_color_stop_rgba(pat, 1.0, (double)card_bottom.r / 255.0, (double)card_bottom.g / 255.0, (double)card_bottom.b / 255.0, 0.985);
+    cairo_pattern_add_color_stop_rgba(pat, 0.0, card_top.r / 255.0, card_top.g / 255.0, card_top.b / 255.0, a_top);
+    cairo_pattern_add_color_stop_rgba(pat, 1.0, card_bottom.r / 255.0, card_bottom.g / 255.0, card_bottom.b / 255.0, a_bot);
     cairo_set_source(cr, pat);
     cairo_fill(cr);
     cairo_pattern_destroy(pat);
     cairo_save(cr);
-    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 8.0);
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 10.0);
     cairo_clip(cr);
-    bsh_grain(cr, 0.0, 0.0, w, h, 733u + (unsigned int)(width * 3 + height), width * height / 190 + 40, 0.05);
-    cairo_set_source_rgba(cr, (double)b->accent.r / 255.0, (double)b->accent.g / 255.0, (double)b->accent.b / 255.0, 0.95);
-    cairo_rectangle(cr, 0.0, 0.0, w, 2.0);
+    bsh_glint(b, cr, 0.0, 0.0, w, h, t, 0.045);
+    bsh_grain(cr, 0.0, 0.0, w, h, 733u + (unsigned int)(width * 3 + height), width * height / 190 + 40, dark ? 0.04 : 0.028);
+    cairo_pattern_t *topline = cairo_pattern_create_linear(0.0, 0.0, w, 0.0);
+    double ta = b->attune_on ? 0.70 : 0.35;
+    cairo_pattern_add_color_stop_rgba(topline, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(topline, 0.16, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta * 0.5);
+    cairo_pattern_add_color_stop_rgba(topline, 0.5, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta);
+    cairo_pattern_add_color_stop_rgba(topline, 0.84, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta * 0.5);
+    cairo_pattern_add_color_stop_rgba(topline, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_set_source(cr, topline);
+    cairo_rectangle(cr, 0.0, 0.5, w, 1.5);
     cairo_fill(cr);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.07);
-    cairo_rectangle(cr, 1.0, 2.0, w - 2.0, 1.0);
+    cairo_pattern_destroy(topline);
+    cairo_set_source_rgba(cr, b->fg.r / 255.0, b->fg.g / 255.0, b->fg.b / 255.0, 0.08);
+    cairo_rectangle(cr, 1.0, 2.5, w - 2.0, 1.0);
     cairo_fill(cr);
     cairo_restore(cr);
-    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 8.0);
-    cairo_set_source_rgba(cr, (double)card_border.r / 255.0, (double)card_border.g / 255.0, (double)card_border.b / 255.0, 0.82);
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 10.0);
+    cairo_set_source_rgba(cr, card_border.r / 255.0, card_border.g / 255.0, card_border.b / 255.0, 0.58);
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
+}
+
+static void draw_placard_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
+    (void)area;
+    Bshell *b = (Bshell *)user_data;
+    if (b == NULL) return;
+    double w = (double)width;
+    double h = (double)height;
+    int dark = bsh_is_dark(b);
+    BshColor card_top = mix_color(b->surface, b->accent, 0.09);
+    BshColor card_bottom = mix_color(b->surface, b->bg, 0.46);
+    BshColor card_border = mix_color(b->border, b->accent, 0.38);
+    BshColor hi = mix_color(b->accent, b->fg, 0.30);
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0);
+    cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, h);
+    cairo_pattern_add_color_stop_rgba(pat, 0.0, card_top.r / 255.0, card_top.g / 255.0, card_top.b / 255.0, dark ? 0.84 : 0.88);
+    cairo_pattern_add_color_stop_rgba(pat, 1.0, card_bottom.r / 255.0, card_bottom.g / 255.0, card_bottom.b / 255.0, dark ? 0.72 : 0.78);
+    cairo_set_source(cr, pat);
+    cairo_fill(cr);
+    cairo_pattern_destroy(pat);
+    cairo_save(cr);
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0);
+    cairo_clip(cr);
+    double cx = w - 118.0;
+    double cy = h * 0.5;
+    cairo_pattern_t *glow = cairo_pattern_create_radial(cx, cy, 8.0, cx, cy, 170.0);
+    cairo_pattern_add_color_stop_rgba(glow, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.20);
+    cairo_pattern_add_color_stop_rgba(glow, 0.55, hi.r / 255.0, hi.g / 255.0, hi.b / 255.0, 0.07);
+    cairo_pattern_add_color_stop_rgba(glow, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_set_source(cr, glow);
+    cairo_rectangle(cr, w * 0.56, 0.0, w * 0.44, h);
+    cairo_fill(cr);
+    cairo_pattern_destroy(glow);
+    double t = b->seed * 1.7 + (double)b->energy * 2.0;
+    bsh_glint(b, cr, 0.0, 0.0, w, h, t, 0.045);
+    bsh_grain(cr, 0.0, 0.0, w, h, 917u + (unsigned int)(width * 5 + height), width * height / 190 + 40, dark ? 0.04 : 0.028);
+    double r = 70.0;
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_pattern_t *brush = cairo_pattern_create_linear(cx - r, cy - r, cx + r, cy + r);
+    cairo_pattern_add_color_stop_rgba(brush, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.88);
+    cairo_pattern_add_color_stop_rgba(brush, 1.0, hi.r / 255.0, hi.g / 255.0, hi.b / 255.0, 0.92);
+    cairo_set_source(cr, brush);
+    cairo_set_line_width(cr, 8.5);
+    cairo_arc(cr, cx, cy, r, 4.42, 10.05);
+    cairo_stroke(cr);
+    cairo_set_source_rgba(cr, hi.r / 255.0, hi.g / 255.0, hi.b / 255.0, 0.32);
+    cairo_set_line_width(cr, 3.4);
+    cairo_arc(cr, cx, cy, r - 7.5, 4.75, 9.55);
+    cairo_stroke(cr);
+    cairo_pattern_destroy(brush);
+    BshColor dot = mix_color(hi, (BshColor){ 255, 255, 255 }, 0.18);
+    double da = 10.32;
+    cairo_set_source_rgba(cr, dot.r / 255.0, dot.g / 255.0, dot.b / 255.0, 0.95);
+    cairo_arc(cr, cx + r * cos(da), cy + r * sin(da), 4.4, 0.0, 2.0 * BSH_PI);
+    cairo_fill(cr);
+    cairo_pattern_t *topline = cairo_pattern_create_linear(0.0, 0.0, w, 0.0);
+    double ta = b->attune_on ? 0.72 : 0.36;
+    cairo_pattern_add_color_stop_rgba(topline, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(topline, 0.16, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta * 0.5);
+    cairo_pattern_add_color_stop_rgba(topline, 0.5, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta);
+    cairo_pattern_add_color_stop_rgba(topline, 0.84, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta * 0.5);
+    cairo_pattern_add_color_stop_rgba(topline, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_set_source(cr, topline);
+    cairo_rectangle(cr, 0.0, 0.5, w, 1.5);
+    cairo_fill(cr);
+    cairo_pattern_destroy(topline);
+    cairo_restore(cr);
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0);
+    cairo_set_source_rgba(cr, card_border.r / 255.0, card_border.g / 255.0, card_border.b / 255.0, 0.62);
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+}
+
+static void refresh_placard_text(Bshell *b) {
+    if (b == NULL || b->placard_title == NULL) return;
+    static const char *titles[6] = {
+        "QUIET FRAME", "OPEN WATER", "CLEAN PAGE",
+        "ROOM TO THINK", "SOFT STATIC", "NOTHING HERE"
+    };
+    static const char *subs[6] = {
+        "A blank workspace, warm and waiting.",
+        "Every good thing starts empty.",
+        "The ink is still. Begin whenever.",
+        "A little space for the next idea.",
+        "No windows, no noise. Just calm.",
+        "Ready when you are."
+    };
+    double sd = fabs(b->seed);
+    int idx = ((int)(sd + 0.5)) % 6;
+    if (idx < 0) idx += 6;
+    gtk_label_set_text(GTK_LABEL(b->placard_title), titles[idx]);
+    gtk_label_set_text(GTK_LABEL(b->placard_sub), subs[idx]);
+    if (b->placard_meta != NULL) {
+        char meta[160];
+        snprintf(meta, sizeof meta, "%s · mood %s · sun %+.0f°", b->context, b->mood, b->sky_elevation);
+        gtk_label_set_text(GTK_LABEL(b->placard_meta), meta);
+    }
+    if (b->placard_bg != NULL) gtk_widget_queue_draw(b->placard_bg);
+}
+
+static void apply_placard(Bshell *b) {
+    if (b == NULL || b->placard_window == NULL) return;
+    int show = b->ws_windows_known && b->ws_windows == 0 && !b->deck_open && !b->sess_open && !b->placard_hide;
+    if (show == b->placard_shown) return;
+    b->placard_shown = show;
+    if (show) {
+        refresh_placard_text(b);
+        gtk_widget_set_visible(b->placard_window, TRUE);
+        gtk_window_present(GTK_WINDOW(b->placard_window));
+    } else {
+        gtk_widget_set_visible(b->placard_window, FALSE);
+    }
+}
+
+static void build_placard(Bshell *b) {
+    GtkWidget *win = gtk_window_new();
+    if (win == NULL) return;
+    gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+    gtk_window_set_default_size(GTK_WINDOW(win), 640, 320);
+    gtk_layer_init_for_window(GTK_WINDOW(win));
+    gtk_layer_set_namespace(GTK_WINDOW(win), "bshell-placard");
+    gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_TOP);
+    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+    gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, (b->monitor_height - 320) / 2);
+    gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, (b->monitor_width - 640) / 2);
+    gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
+    gtk_layer_set_keyboard_mode(GTK_WINDOW(win), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+    GdkDisplay *display = gdk_display_get_default();
+    if (display != NULL) {
+        GListModel *mons = gdk_display_get_monitors(display);
+        if (mons != NULL && g_list_model_get_n_items(mons) > 0u) {
+            GdkMonitor *mon = (GdkMonitor *)g_list_model_get_item(mons, 0);
+            if (mon != NULL) {
+                gtk_layer_set_monitor(GTK_WINDOW(win), mon);
+                g_object_unref(mon);
+            }
+        }
+    }
+    GtkWidget *overlay = gtk_overlay_new();
+    GtkWidget *bg = gtk_drawing_area_new();
+    gtk_widget_set_hexpand(bg, TRUE);
+    gtk_widget_set_vexpand(bg, TRUE);
+    gtk_widget_set_can_target(bg, FALSE);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bg), draw_placard_bg_cb, b, NULL);
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), bg);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_start(box, 34);
+    gtk_widget_set_margin_end(box, 238);
+    gtk_widget_set_margin_top(box, 28);
+    gtk_widget_set_margin_bottom(box, 26);
+    gtk_widget_set_halign(box, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(box, GTK_ALIGN_FILL);
+    b->placard_kicker = make_label("// QUIET WATER", "place-kicker");
+    gtk_box_append(GTK_BOX(box), b->placard_kicker);
+    b->placard_title = make_label("QUIET FRAME", "place-title");
+    gtk_label_set_wrap(GTK_LABEL(b->placard_title), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(b->placard_title), 16);
+    gtk_box_append(GTK_BOX(box), b->placard_title);
+    b->placard_sub = make_label("A blank workspace, warm and waiting.", "place-sub");
+    gtk_label_set_wrap(GTK_LABEL(b->placard_sub), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(b->placard_sub), 42);
+    gtk_box_append(GTK_BOX(box), b->placard_sub);
+    GtkWidget *space = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_vexpand(space, TRUE);
+    gtk_box_append(GTK_BOX(box), space);
+    GtkWidget *hints = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_widget_set_valign(hints, GTK_ALIGN_END);
+    static const char *keys[3] = { "SUPER R", "SUPER Q", "SUPER SHIFT O" };
+    static const char *labels[3] = { "launch", "terminal", "mood" };
+    for (int i = 0; i < 3; i++) {
+        GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+        gtk_widget_set_valign(h, GTK_ALIGN_CENTER);
+        GtkWidget *cap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_add_css_class(cap, "place-key");
+        GtkWidget *kt = gtk_label_new(keys[i]);
+        gtk_widget_add_css_class(kt, "place-key-text");
+        gtk_box_append(GTK_BOX(cap), kt);
+        gtk_box_append(GTK_BOX(h), cap);
+        GtkWidget *hl = gtk_label_new(labels[i]);
+        gtk_widget_add_css_class(hl, "place-hint");
+        gtk_widget_set_valign(hl, GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(h), hl);
+        gtk_box_append(GTK_BOX(hints), h);
+    }
+    gtk_box_append(GTK_BOX(box), hints);
+    b->placard_meta = make_label("", "place-meta");
+    gtk_widget_set_margin_top(b->placard_meta, 4);
+    gtk_box_append(GTK_BOX(box), b->placard_meta);
+    gtk_widget_set_can_target(box, FALSE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), box);
+    gtk_window_set_child(GTK_WINDOW(win), overlay);
+    gtk_widget_set_visible(win, FALSE);
+    b->placard_window = win;
+    b->placard_bg = bg;
+    refresh_placard_text(b);
 }
 
 static void draw_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
     (void)area;
     Bshell *b = (Bshell *)user_data;
-    cairo_set_source_rgba(cr, 0.086, 0.086, 0.105, 0.94);
+    cairo_set_source_rgba(cr, b->bg.r / 255.0, b->bg.g / 255.0, b->bg.b / 255.0, 0.72);
     cairo_paint(cr);
-    cairo_set_source_rgb(cr, b->accent_r, b->accent_g, b->accent_b);
-    cairo_rectangle(cr, 0.0, (double)height - 2.0, (double)width, 2.0);
+    cairo_set_source_rgba(cr, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.85);
+    cairo_rectangle(cr, 0.0, (double)height - 1.5, (double)width, 1.5);
     cairo_fill(cr);
-    (void)b;
 }
 
 static gboolean close_request_cb(GtkWindow *window, gpointer user_data) {
@@ -959,6 +1409,54 @@ static gboolean on_cal_scroll(GtkEventControllerScroll *ctrl, double dx, double 
     return TRUE;
 }
 
+static void draw_spark_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
+    Bshell *b = (Bshell *)user_data;
+    int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(area), "idx"));
+    if (b == NULL || idx < 0 || idx > 2) return;
+    double w = (double)width;
+    double h = (double)height;
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_source_rgba(cr, b->border.r / 255.0, b->border.g / 255.0, b->border.b / 255.0, 0.35);
+    cairo_move_to(cr, 0.0, h - 1.0);
+    cairo_line_to(cr, w, h - 1.0);
+    cairo_stroke(cr);
+    int n = b->sys_hist_len[idx];
+    if (n < 1) return;
+    int pos = b->sys_hist_pos[idx];
+    double xs[32];
+    double ys[32];
+    for (int i = 0; i < n; i++) {
+        int slot = (pos - n + i + 32) % 32;
+        double v = b->sys_hist[idx][slot];
+        if (v < 0.0) v = 0.0;
+        if (v > 100.0) v = 100.0;
+        xs[i] = (n <= 1) ? w : (w * (double)i / (double)(31));
+        ys[i] = (h - 3.0) - (v / 100.0) * (h - 5.0) + 1.0;
+    }
+    cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, h);
+    cairo_pattern_add_color_stop_rgba(pat, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.22);
+    cairo_pattern_add_color_stop_rgba(pat, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
+    cairo_move_to(cr, xs[0], h - 1.0);
+    for (int i = 0; i < n; i++) cairo_line_to(cr, xs[i], ys[i]);
+    cairo_line_to(cr, xs[n - 1], h - 1.0);
+    cairo_close_path(cr);
+    cairo_set_source(cr, pat);
+    cairo_fill(cr);
+    cairo_pattern_destroy(pat);
+    BshColor spark_hi = mix_color(b->accent, b->fg, 0.30);
+    cairo_set_source_rgba(cr, spark_hi.r / 255.0, spark_hi.g / 255.0, spark_hi.b / 255.0, 0.92);
+    cairo_set_line_width(cr, 1.4);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    for (int i = 0; i < n; i++) {
+        if (i == 0) cairo_move_to(cr, xs[i], ys[i]);
+        else cairo_line_to(cr, xs[i], ys[i]);
+    }
+    cairo_stroke(cr);
+    cairo_set_source_rgba(cr, spark_hi.r / 255.0, spark_hi.g / 255.0, spark_hi.b / 255.0, 1.0);
+    cairo_arc(cr, xs[n - 1], ys[n - 1], 1.8, 0.0, 2.0 * BSH_PI);
+    cairo_fill(cr);
+}
+
 static GtkWidget *build_calendar_page(Bshell *b) {
     GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_add_css_class(page, "deck-page");
@@ -1164,6 +1662,13 @@ static GtkWidget *build_controls_page(Bshell *b) {
         GtkWidget *val = make_label("—", "mini-value");
         gtk_box_append(GTK_BOX(stat), val);
         *sys_out[i] = val;
+        GtkWidget *spark = gtk_drawing_area_new();
+        gtk_widget_set_size_request(spark, -1, 18);
+        gtk_widget_set_hexpand(spark, TRUE);
+        g_object_set_data(G_OBJECT(spark), "idx", GINT_TO_POINTER(i));
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(spark), draw_spark_cb, b, NULL);
+        gtk_box_append(GTK_BOX(stat), spark);
+        b->sys_sparks[i] = spark;
         gtk_box_append(GTK_BOX(sysrow), stat);
     }
     gtk_box_append(GTK_BOX(page), sysrow);
@@ -1420,6 +1925,22 @@ static int monitor_height_default(void) {
     return geom.height > 0 ? geom.height : 1080;
 }
 
+static void on_bar_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
+    (void)ctrl; (void)x; (void)y;
+    Bshell *b = (Bshell *)data;
+    if (b == NULL) return;
+    b->bar_hover = 1;
+    bsh_update_posture_visibility(b);
+}
+
+static void on_bar_leave(GtkEventControllerMotion *ctrl, gpointer data) {
+    (void)ctrl;
+    Bshell *b = (Bshell *)data;
+    if (b == NULL) return;
+    b->bar_hover = 0;
+    bsh_update_posture_visibility(b);
+}
+
 static void build_bar(Bshell *b) {
     b->window = gtk_window_new();
     if (b->window == NULL) return;
@@ -1467,6 +1988,17 @@ static void build_bar(Bshell *b) {
         gtk_widget_set_visible(btn, FALSE);
     }
     gtk_box_append(GTK_BOX(left), wsbox);
+    b->context_pill = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    gtk_widget_add_css_class(b->context_pill, "ctx-pill");
+    gtk_widget_set_valign(b->context_pill, GTK_ALIGN_CENTER);
+    GtkWidget *ctx_dot = make_label("●", "ctx-dot");
+    gtk_widget_set_valign(ctx_dot, GTK_ALIGN_CENTER);
+    b->context_label = make_label("", "ctx-name");
+    gtk_widget_set_valign(b->context_label, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(b->context_pill), ctx_dot);
+    gtk_box_append(GTK_BOX(b->context_pill), b->context_label);
+    gtk_widget_set_visible(b->context_pill, FALSE);
+    gtk_box_append(GTK_BOX(left), b->context_pill);
     b->submap_pill = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(b->submap_pill, "submap");
     gtk_widget_set_valign(b->submap_pill, GTK_ALIGN_CENTER);
@@ -1513,9 +2045,18 @@ static void build_bar(Bshell *b) {
     attach_action(b->clock_btn, b, EV_CAL_TOGGLE, 0);
     g_signal_connect(b->clock_btn, "clicked", G_CALLBACK(on_button_action), NULL);
     set_pointer_cursor(b->clock_btn);
+    b->sky_arc = gtk_drawing_area_new();
+    gtk_widget_add_css_class(b->sky_arc, "sky-arc");
+    gtk_widget_set_size_request(b->sky_arc, 58, 26);
+    gtk_widget_set_valign(b->sky_arc, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_start(b->sky_arc, 6);
+    gtk_widget_set_margin_end(b->sky_arc, 2);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(b->sky_arc), draw_sky_arc_cb, b, NULL);
+    gtk_box_append(GTK_BOX(cluster), b->sky_arc);
     gtk_box_append(GTK_BOX(cluster), b->clock_btn);
     gtk_box_append(GTK_BOX(right), cluster);
     gtk_box_append(GTK_BOX(box), right);
+    b->bar_content = box;
     GtkWidget *root_overlay = gtk_overlay_new();
     b->bar_bg = gtk_drawing_area_new();
     gtk_widget_set_hexpand(b->bar_bg, TRUE);
@@ -1524,6 +2065,10 @@ static void build_bar(Bshell *b) {
     gtk_overlay_set_child(GTK_OVERLAY(root_overlay), b->bar_bg);
     gtk_overlay_add_overlay(GTK_OVERLAY(root_overlay), box);
     gtk_window_set_child(GTK_WINDOW(b->window), root_overlay);
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "enter", G_CALLBACK(on_bar_enter), b);
+    g_signal_connect(motion, "leave", G_CALLBACK(on_bar_leave), b);
+    gtk_widget_add_controller(root_overlay, motion);
     g_signal_connect(b->window, "close-request", G_CALLBACK(close_request_cb), b);
     g_signal_connect(b->window, "destroy", G_CALLBACK(destroy_cb), b);
     gtk_window_present(GTK_WINDOW(b->window));
@@ -1575,6 +2120,15 @@ void *bsh_create(unsigned int height, const unsigned char *font, size_t font_len
     b->border = parse_hex("#6e6e6e", (BshColor){ 110, 110, 110 });
     b->pill_idle_text = parse_hex("#9e9e9e", (BshColor){ 158, 158, 158 });
     b->bar_fill = mix_color(b->bg, b->fg, 0.05);
+    snprintf(b->context, sizeof b->context, "%s", "general");
+    snprintf(b->mood, sizeof b->mood, "%s", "auto");
+    b->posture = 0;
+    b->bar_hover = 0;
+    b->posture_vis = 1.0;
+    b->energy = 0.30;
+    b->pulse = 0.25;
+    b->seed = 17.0;
+    b->attune_on = 1;
     b->left = strdup("");
     b->center = strdup("");
     b->right = strdup("");
@@ -1590,6 +2144,7 @@ void *bsh_create(unsigned int height, const unsigned char *font, size_t font_len
     build_bar(b);
     build_deck(b);
     build_session(b);
+    build_placard(b);
     if (b->window == NULL) {
         set_err(err, err_cap, "cannot create GTK window");
         return b;
@@ -1619,11 +2174,53 @@ void bsh_set_theme(void *handle, const unsigned char *theme, size_t theme_len) {
             else if (strcmp(key, "surface") == 0) b->surface = parse_hex(val, b->surface);
             else if (strcmp(key, "border") == 0) b->border = parse_hex(val, b->border);
             else if (strcmp(key, "pill_idle_text") == 0) b->pill_idle_text = parse_hex(val, b->pill_idle_text);
+            else if (strcmp(key, "energy") == 0) b->energy = atof(val);
+            else if (strcmp(key, "pulse") == 0) b->pulse = atof(val);
+            else if (strcmp(key, "seed") == 0) b->seed = atof(val);
+            else if (strcmp(key, "attune") == 0) b->attune_on = atoi(val) != 0;
+            else if (strcmp(key, "reduced") == 0) b->reduced = atoi(val) != 0;
+            else if (strcmp(key, "context") == 0) snprintf(b->context, sizeof b->context, "%s", val);
+            else if (strcmp(key, "mood") == 0) snprintf(b->mood, sizeof b->mood, "%s", val);
+            else if (strcmp(key, "sky_elevation") == 0) b->sky_elevation = atof(val);
+            else if (strcmp(key, "sky_warmth") == 0) b->sky_warmth = atof(val);
+            else if (strcmp(key, "sky_saturation") == 0) b->sky_saturation = atof(val);
+            else if (strcmp(key, "sky_lightness") == 0) b->sky_lightness = atof(val);
+            else if (strcmp(key, "sky_accent") == 0) b->sky_accent = atof(val);
         }
         line = strtok_r(NULL, "\n", &save);
     }
     free(text);
+    if (b->energy < 0.0) b->energy = 0.0;
+    if (b->energy > 1.0) b->energy = 1.0;
+    if (b->pulse < 0.0) b->pulse = 0.0;
+    if (b->pulse > 1.0) b->pulse = 1.0;
     b->bar_fill = mix_color(b->bg, b->fg, 0.05);
+    if (b->context_label != NULL) {
+        int show = strcmp(b->context, "general") != 0 || strcmp(b->mood, "auto") != 0;
+        char lbl[96];
+        if (strcmp(b->mood, "auto") == 0) snprintf(lbl, sizeof lbl, "%s", b->context);
+        else snprintf(lbl, sizeof lbl, "%s · %s", b->context, b->mood);
+        gtk_label_set_text(GTK_LABEL(b->context_label), show ? lbl : "");
+        if (b->context_pill != NULL) {
+            gtk_widget_set_visible(b->context_pill, show ? TRUE : FALSE);
+            char tip[160];
+            snprintf(tip, sizeof tip, "attunement · %s · mood %s", b->context, b->mood);
+            gtk_widget_set_tooltip_text(b->context_pill, tip);
+        }
+    }
+    if (b->sky_arc != NULL) {
+        gtk_widget_queue_draw(b->sky_arc);
+        char tip[160];
+        snprintf(tip, sizeof tip, "sky · sun %+.0f° · warmth %+.2f", b->sky_elevation, b->sky_warmth);
+        gtk_widget_set_tooltip_text(b->sky_arc, tip);
+    }
+    int posture = 0;
+    if (strcmp(b->context, "deep-work") == 0) posture = 1;
+    else if (strcmp(b->context, "gaming") == 0) posture = 2;
+    b->posture = posture;
+    bsh_update_posture_visibility(b);
+    refresh_placard_text(b);
+    apply_placard(b);
     free(b->cal_date_source);
     b->cal_date_source = strdup("");
     build_css(b);
@@ -1655,6 +2252,8 @@ void bsh_set_active_workspace(void *handle, int active) {
     if (b == NULL || active < 1 || active > 10) return;
     if (active != b->ws_active) {
         b->ws_active = active;
+        b->ws_windows_known = 0;
+        apply_placard(b);
         apply_workspace_state(b);
     }
     b->ws_optimistic_until = g_get_monotonic_time() + 300000;
@@ -1680,6 +2279,16 @@ void bsh_set_workspaces(void *handle, int active, const unsigned char *mask, siz
     b->ws_active = active;
     memcpy(b->ws_mask, next_mask, 11);
     apply_workspace_state(b);
+}
+
+void bsh_set_workspace_windows(void *handle, int windows) {
+    Bshell *b = (Bshell *)handle;
+    if (b == NULL) return;
+    if (windows < 0) windows = 0;
+    b->ws_windows = windows;
+    b->ws_windows_known = 1;
+    b->placard_hide = 0;
+    apply_placard(b);
 }
 
 void bsh_set_submap(void *handle, const unsigned char *submap, size_t submap_len) {
@@ -1764,6 +2373,7 @@ void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess) {
             gtk_widget_set_visible(b->deck_window, FALSE);
             gtk_layer_set_keyboard_mode(GTK_WINDOW(b->deck_window), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
         }
+        apply_placard(b);
         set_class_flag(b->clock_btn, "active", deck_open && tab == 0);
         set_class_flag(b->clock_date_label, "on-accent", deck_open && tab == 0);
         set_class_flag(b->clock_slash_label, "on-accent", deck_open && tab == 0);
@@ -1771,6 +2381,7 @@ void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess) {
     }
     if (sess != b->sess_open) {
         b->sess_open = sess ? 1 : 0;
+        apply_placard(b);
         if (b->sess_window != NULL) {
             if (sess) {
                 reset_session_arm(b);
@@ -1972,12 +2583,32 @@ void bsh_set_media_progress(void *handle, unsigned long long pos_ms, unsigned lo
     if (b->media_len_label != NULL) gtk_label_set_text(GTK_LABEL(b->media_len_label), lbuf);
 }
 
+static void bsh_push_sys_hist(Bshell *b, int idx, const unsigned char *raw, size_t len) {
+    if (b == NULL || idx < 0 || idx > 2 || raw == NULL || len == 0) return;
+    char buf[64];
+    size_t n = len < sizeof buf - 1 ? len : sizeof buf - 1;
+    for (size_t i = 0; i < n; i++) buf[i] = (char)raw[i];
+    buf[n] = '\0';
+    double v = atof(buf);
+    if (!isfinite(v)) v = 0.0;
+    if (v < 0.0) v = 0.0;
+    if (v > 100.0) v = 100.0;
+    int pos = b->sys_hist_pos[idx];
+    b->sys_hist[idx][pos] = v;
+    b->sys_hist_pos[idx] = (pos + 1) % 32;
+    if (b->sys_hist_len[idx] < 32) b->sys_hist_len[idx]++;
+    if (b->sys_sparks[idx] != NULL) gtk_widget_queue_draw(b->sys_sparks[idx]);
+}
+
 void bsh_set_system(void *handle, const unsigned char *cpu, size_t cpu_len, const unsigned char *mem, size_t mem_len, const unsigned char *temp, size_t temp_len) {
     Bshell *b = (Bshell *)handle;
     if (b == NULL) return;
     set_label_bytes(b->sys_cpu_label, cpu, cpu_len);
     set_label_bytes(b->sys_mem_label, mem, mem_len);
     set_label_bytes(b->sys_temp_label, temp, temp_len);
+    bsh_push_sys_hist(b, 0, cpu, cpu_len);
+    bsh_push_sys_hist(b, 1, mem, mem_len);
+    bsh_push_sys_hist(b, 2, temp, temp_len);
 }
 
 static int parse_ws_name_id(const char *s) {
@@ -2013,7 +2644,8 @@ static int hypr_event_relevant(const char *line) {
         "createworkspace>>", "destroyworkspace>>",
         "moveworkspace>>", "renameworkspace>>", "openwindow>>", "closewindow>>",
         "movewindow>>", "movewindowv2>>", "submap>>", "activespecial>>",
-        "monitoradded>>", "monitorremoved>>"
+        "monitoradded>>", "monitorremoved>>",
+        "workspace>>", "workspacev2>>", "focusedmon>>", "focusedmonv2>>"
     };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
         if (strncmp(line, prefixes[i], strlen(prefixes[i])) == 0) return 1;
@@ -2060,6 +2692,7 @@ static gpointer hypr_event_thread(gpointer data) {
                 if (c == '\n') {
                     pending[plen] = '\0';
                     hypr_apply_active_event(b, pending);
+                    if (strncmp(pending, "openwindow>>", strlen("openwindow>>")) == 0) b->placard_hide = 1;
                     if (hypr_event_relevant(pending)) g_atomic_int_set(&b->hypr_dirty, 1);
                     plen = 0;
                 } else if (plen < sizeof(pending) - 1) {
@@ -2128,7 +2761,13 @@ int bsh_pump(void *handle) {
         b->ws_optimistic_until = 0;
         if (act != b->ws_active) {
             b->ws_active = act;
+            b->ws_windows_known = 0;
+            apply_placard(b);
             apply_workspace_state(b);
+        }
+        if (b->placard_hide && b->placard_shown) {
+            b->ws_windows_known = 0;
+            apply_placard(b);
         }
     }
     GMainContext *ctx = g_main_context_default();
@@ -2184,6 +2823,7 @@ void bsh_destroy(void *handle) {
     if (b == NULL) return;
     b->closed = 1;
     b->destroying = 1;
+    if (b->vis_timer != 0) { g_source_remove(b->vis_timer); b->vis_timer = 0; }
     if (b->sess_timer != 0) { g_source_remove(b->sess_timer); b->sess_timer = 0; }
     if (b->audio_feedback_timer != 0) { g_source_remove(b->audio_feedback_timer); b->audio_feedback_timer = 0; }
     g_atomic_int_set(&b->hypr_stop, 1);

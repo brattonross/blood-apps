@@ -1,0 +1,206 @@
+namespace battune
+
+test "battune: moods parse and label round-trip" {
+    assert mood_label(.Auto) == "auto"
+    assert mood_label(.Calm) == "calm"
+    assert mood_label(.Focused) == "focused"
+    assert mood_label(.Restless) == "restless"
+    assert mood_label(.Low) == "low"
+    assert mood_label(.Lit) == "lit"
+    assert parse_mood("calm\n") is .Some(.Calm)
+    assert parse_mood("absolute") is .None
+    assert parse_mood("") is .Some(.Auto)
+}
+
+test "battune: contexts classify from active window" {
+    let code: Observation = classify_window("nvim", "blood — main.blood", 0u64, false, 14u64)
+    assert code.context == .DeepWork
+    assert code.reason == "nvim"
+    let term: Observation = classify_window("kitty", "fish", 0u64, false, 14u64)
+    assert term.context == .DeepWork
+    let build: Observation = classify_window("kitty", "blood test compiler", 0u64, false, 14u64)
+    assert build.context == .Build
+    let web: Observation = classify_window("Brave-browser", "docs", 0u64, false, 14u64)
+    assert web.context == .Browsing
+    let game: Observation = classify_window("steam_app_3933120", "CiniCross", 1u64, false, 14u64)
+    assert game.context == .Gaming
+    let fullscreen_browser: Observation = classify_window("firefox", "video", 2u64, false, 14u64)
+    assert fullscreen_browser.context == .Browsing
+    let idle: Observation = classify_window("", "", 0u64, false, 14u64)
+    assert idle.context == .Idle
+    let night: Observation = classify_window("", "", 0u64, false, 23u64)
+    assert night.context == .Night
+    let listening: Observation = classify_window("calculator", "some other app", 0u64, true, 14u64)
+    assert listening.context == .Listening
+    let steam: Observation = classify_window("steam", "Steam", 0u64, false, 14u64)
+    assert steam.context == .General
+    let steam_full: Observation = classify_window("steam", "Steam", 2u64, false, 14u64)
+    assert steam_full.context == .General
+    let steam_game: Observation = classify_window("steam_app_3933120", "CiniCross", 0u64, false, 14u64)
+    assert steam_game.context == .Gaming
+}
+
+test "battune: context transitions use dwell and deep-work credit" {
+    assert context_from_label("deep-work") is .Some(.DeepWork)
+    assert context_from_label("nope") is .None
+    assert transition_dwell_ms(.Browsing, .DeepWork) == 0u64
+    assert transition_dwell_ms(.DeepWork, .Browsing) == 35_000u64
+    let st: ContextState = ContextState {}
+    let i: u64 = 0u64
+    while i <= 44u64 {
+        assert next_context(mut st, .DeepWork, i * 1000u64) == .General
+        i += 1u64
+    }
+    assert next_context(mut st, .DeepWork, 45_000u64) == .DeepWork
+    assert next_context(mut st, .Browsing, 46_000u64) == .DeepWork
+    let j: u64 = 47u64
+    while j < 81u64 {
+        assert next_context(mut st, .Browsing, j * 1000u64) == .DeepWork
+        j += 1u64
+    }
+    assert next_context(mut st, .Browsing, 81_000u64) == .Browsing
+    let st2: ContextState = ContextState {}
+    st2.current = .Browsing
+    st2.candidate = .Browsing
+    let k: u64 = 0u64
+    while k <= 10u64 {
+        assert next_context(mut st2, .DeepWork, k * 1000u64) == .Browsing
+        k += 1u64
+    }
+    let st3: ContextState = ContextState {}
+    st3.current = .General
+    st3.candidate = .General
+    assert next_context(mut st3, .Build, 0u64) == .General
+    assert next_context(mut st3, .Build, 3_000u64) == .General
+    assert next_context(mut st3, .Build, 4_000u64) == .Build
+}
+
+test "battune: mood modulation and night/music rules" {
+    let a: Attunement = build_attunement(.DeepWork, false, .Auto, 14u64, 20261228u64, true, 1000u64)
+    assert a.context == .DeepWork
+    assert a.sound_gain > 0.5 && a.sound_gain < 0.6
+    assert a.pulse < 0.2
+    let low: Attunement = build_attunement(.DeepWork, false, .Low, 14u64, 20261228u64, true, 1000u64)
+    assert low.saturation < a.saturation
+    assert low.sound_gain < a.sound_gain
+    assert low.sound_transpose == -4
+    let lit: Attunement = build_attunement(.Browsing, false, .Lit, 14u64, 20261228u64, true, 1000u64)
+    assert lit.saturation > 0.9
+    assert lit.pulse > 0.2
+    let night: Attunement = build_attunement(.Browsing, false, .Auto, 23u64, 20261228u64, true, 1000u64)
+    assert night.context == .Night
+    assert night.sound_gain < 0.3
+    let gaming: Attunement = build_attunement(.Gaming, false, .Auto, 14u64, 20261228u64, true, 1000u64)
+    assert effective_sound_muted(gaming)
+    let music_code: Attunement = build_attunement(.DeepWork, true, .Auto, 14u64, 20261228u64, true, 1000u64)
+    assert music_code.context == .DeepWork
+    assert music_code.sound_gain < a.sound_gain
+    let listening: Attunement = build_attunement(.Browsing, true, .Auto, 14u64, 20261228u64, true, 1000u64)
+    assert listening.context == .Listening
+    let disabled: Attunement = build_attunement(.General, false, .Auto, 14u64, 20261228u64, false, 1000u64)
+    assert effective_sound_muted(disabled)
+    let a2: Attunement = build_attunement(.DeepWork, false, .Auto, 14u64, 20261229u64, true, 1000u64)
+    assert a2.seed != a.seed
+}
+
+test "battune: attunement JSON carries theme and sound fields" {
+    let a: Attunement = build_attunement(.Build, false, .Restless, 14u64, 20261228u64, true, 123456u64)
+    let js: str = attunement_json(a, "kitty build", "/tmp/inkfield.png")
+    assert js.contains("\"context\": \"build\"")
+    assert js.contains("\"mood\": \"restless\"")
+    assert js.contains("\"reason\": \"kitty build\"")
+    assert js.contains("\"enabled\": true")
+    assert js.contains("\"sound_gain\":")
+    assert js.contains("\"sound_transpose\": 2")
+    assert js.contains("\"wallpaper\": \"/tmp/inkfield.png\"")
+    assert sanitize_reason("Kitty \"/weird\"\n") == "kitty weird"
+}
+
+test "battune: mpris track parse and media tint apply" {
+    let meta: str = "a{sv} 4 \"mpris:artUrl\" s \"file:///tmp/cover.png\" \"xesam:artist\" as 1 \"Artist Name\" \"xesam:title\" s \"Track Title\" \"mpris:length\" x 123"
+    let t: MediaTrack = parse_track(meta, "s \"Playing\"", "org.mpris.MediaPlayer2.test")
+    assert t.playing
+    assert t.title == "Track Title"
+    assert t.artist == "Artist Name"
+    assert t.art == "file:///tmp/cover.png"
+    assert t.dest == "org.mpris.MediaPlayer2.test"
+    assert valid_hex_color("#a1b2c3")
+    assert !valid_hex_color("a1b2c3")
+    assert !valid_hex_color("#xyzxyz")
+    let base: Attunement = build_attunement(.Listening, true, .Auto, 14u64, 20261228u64, true, 1000u64)
+    let tinted: Attunement = apply_media_tint(move base, t, "#a1b2c3")
+    assert tinted.media_active
+    assert tinted.media_color == "#a1b2c3"
+    assert tinted.media_title == "Track Title"
+    assert tinted.media_artist == "Artist Name"
+    let js: str = attunement_json(tinted, "music", "/tmp/inkfield.png")
+    assert js.contains("\"media_active\": true")
+    assert js.contains("\"media_color\": \"#a1b2c3\"")
+    assert js.contains("\"media_title\": \"Track Title\"")
+    assert observation_signature(tinted).contains("#a1b2c3")
+    let idle: Attunement = apply_media_tint(move tinted, MediaTrack {}, "#ffffff")
+    assert idle.media_active
+}
+
+test "battune: activewindow JSON and mpris destinations parse" {
+    let w: ActiveWindow = parse_active_window("{\"class\":\"kitty\",\"title\":\"nvim\",\"fullscreen\":0,\"mapped\":true}")
+    assert w.class == "kitty"
+    assert w.title == "nvim"
+    assert w.fullscreen == 0u64
+    let empty: ActiveWindow = parse_active_window("Invalid")
+    assert empty.class == ""
+    let list: str = "org.freedesktop.Accounts 123 accounts - - - -\norg.mpris.MediaPlayer2.bamp 456 bamp ross - - -\n"
+    let ds: Vec<str> = mpris_dests(list)
+    assert ds.len() == 1u64
+    assert ds[0] == "org.mpris.MediaPlayer2.bamp"
+    let none: Vec<str> = mpris_dests("org.freedesktop.DBus 1 dbus - - - -")
+    assert none.len() == 0u64
+}
+
+test "battune: palette parse and Ink Field SVG generation" {
+    let pal: PaletteColors = parse_palette("{\"bg\":\"#0a0909\",\"accent\":\"#dc1f3a\",\"accent_text\":\"#ff5e70\",\"fg\":\"#f2e4e0\",\"border\":\"#574f4e\"}")
+    assert pal.bg == "#0a0909"
+    assert pal.accent == "#dc1f3a"
+    assert pal.accent_text == "#ff5e70"
+    let a: Attunement = build_attunement(.DeepWork, false, .Calm, 14u64, 20261228u64, true, 1000u64)
+    let svg: str = build_svg(a, pal)
+    assert svg.contains("<svg xmlns=")
+    assert svg.contains("width=\"3440\"")
+    assert svg.contains("<circle ")
+    assert svg.contains("<path d=\"M")
+    assert svg.contains("fill=\"url(#glow)\"")
+    assert svg.contains("#dc1f3a")
+    let b: Attunement = build_attunement(.Build, false, .Lit, 14u64, 20261228u64, true, 1000u64)
+    let svg2: str = build_svg(b, pal)
+    assert svg2 != svg
+}
+
+test "battune: solar elevation and slow sky drift" {
+    assert day_of_year(2026u64, 12u64, 28u64) == 362u64
+    assert day_of_year(2024u64, 12u64, 31u64) == 366u64
+    let noon: f64 = solar_elevation_deg(51.465, -0.195, 362u64, 12.0 * 60.0, 0.0)
+    assert noon > 10.0 && noon < 20.0
+    let midnight: f64 = solar_elevation_deg(51.465, -0.195, 362u64, 0.0, 0.0)
+    assert midnight < -30.0
+    let golden: SkyDrift = sky_drift_from_elevation(3.0)
+    assert golden.warmth > 0.05
+    assert golden.accent_shift > 2.0
+    let day_sky: SkyDrift = sky_drift_from_elevation(30.0)
+    assert day_sky.warmth > 0.0 && day_sky.warmth < golden.warmth
+    let night: SkyDrift = sky_drift_from_elevation(-30.0)
+    assert night.warmth < 0.0 && night.saturation < 0.0 && night.lightness < 0.0
+    let base: Attunement = build_attunement(.DeepWork, false, .Auto, 14u64, 20261228u64, true, 1000u64)
+    let w0: f64 = base.warmth
+    let l0: f64 = base.lightness
+    let a: Attunement = apply_sky(move base, 3.0)
+    assert a.warmth > w0
+    assert a.lightness > l0
+    assert a.sky_elevation == 3.0
+    assert (std.f64.round(a.sky_warmth / 0.06) * 0.06 - a.sky_warmth).abs() < 0.0001
+    let blue: SkyDrift = sky_drift_from_elevation(-6.0)
+    assert blue.warmth < -0.15
+    assert blue.accent_shift < -12.0
+    let js: str = attunement_json(a, "test", "/tmp/x.png")
+    assert js.contains("\"sky_elevation\": 3.0")
+    assert js.contains("\"sky_warmth\":")
+}

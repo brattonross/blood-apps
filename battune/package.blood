@@ -1,0 +1,8 @@
+Package {
+    name: "battune"
+    version: "0.1.0"
+    entry: "battune.main"
+    caps: [.Fs, .Process, .Env, .Clock, .Stdio]
+    test_caps: [.Fs, .Process, .Env, .Clock, .Stdio]
+    deps: [Dep { name: "noise", source: .Blood }]
+}

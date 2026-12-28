@@ -5,6 +5,9 @@ Personal Blood applications for the desktop, audio and Discord workflows.
 | App | Description |
 |---|---|
 | [`bamp`](bamp/) | Retro terminal music player with native ALSA output and streaming FLAC decoding |
+| [`battune`](battune/) | Mood-aware theme, generative Ink Field wallpaper and Attunement state daemon |
+| [`bchime`](bchime/) | Ink & Ember procedural desktop sound cues daemon and CLI |
+| [`binkfield`](binkfield/) | Animated liquid Ink Field layer-shell wallpaper |
 | [`bbot`](bbot/) | Discord gateway v10 bot with worker-pool command dispatch |
 | [`bcava`](bcava/) | PipeWire/PulseAudio monitor spectrum visualizer |
 | [`bplay`](bplay/) | Native ALSA FLAC playback and decode-to-WAV CLI |
