@@ -11,11 +11,9 @@ flow through without restarting the surface.
 
 ## Reactive details
 
-- **Pointer ripples** — the surface samples Hyprland's cursor position every
-  frame over the command socket; mouse movement injects a short burst of ripple
-  energy that locally warps the ink and adds a faint expanding ring, then decays
-  quickly. A still cursor leaves the field completely calm, and reduced motion
-  drops pointer effects entirely.
+- **Calm pointer** — mouse movement is deliberately ignored: the Ink Field has
+  no cursor glow, trail, or ripple, so the zen field stays quiet under the
+  pointer. Sound pulses from `bchime` remain the only event-driven ripples.
 - **Sound ripples** — `bchime` writes the last cue to `~/.cache/bchime/last`;
   `binkfield` reads new events and expands a ring from the field, weighted by
   cue importance (`success`/`commit` strongest, workspace/window cues smallest).
