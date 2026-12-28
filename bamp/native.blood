@@ -102,6 +102,17 @@ priv fn close_sink(mut n: Native) needs { AlsaShim } {
     }
 }
 
+priv fn drain_and_close_sink(mut n: Native) needs { AlsaShim } {
+    match n.sink {
+        .Some(s) => {
+            let _: bool = try { Sink.drain(s)?; true } catch { Error { .. } => false }
+            Sink.close(s)
+            n.sink = .None
+        },
+        .None => (),
+    }
+}
+
 priv fn close_decoder(mut n: Native) needs { std.sys.Fs } {
     n.decoder.close()
 }
@@ -112,7 +123,6 @@ pub fn native_open(volume: u64) -> Native needs { std.sys.Env } {
 }
 
 pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim } {
-    close_sink(mut n)
     close_decoder(mut n)
     n.pending.clear()
     n.pending_pcm.clear()
@@ -129,14 +139,27 @@ pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim } {
         .Ok(d) => d,
         .Err(e) => {
             let msg: str = if e is .Io { "cannot read ${path}" } else { flac_message(e) }
+            drain_and_close_sink(mut n)
             n.pending.push(ev_error(msg))
             return
         },
     }
     let fmt: flac.Format = decoder.format()
     let total: u64 = decoder.total_samples()
-    let opened_sink: Result<Sink, Error> = try { .Ok(Sink.open(n.device, fmt, 120_000u32)?) } catch { e => .Err(e) }
-    let sink: Sink = match opened_sink {
+    let reuse_sink: bool = match n.sink {
+        .Some(_) => n.format == fmt,
+        .None => false,
+    }
+    let sink_result: Result<Sink, Error> = if reuse_sink {
+        match n.sink {
+            .Some(s) => .Ok(s),
+            .None => .Err(Error { message: "ALSA sink is no longer available" }),
+        }
+    } else {
+        drain_and_close_sink(mut n)
+        try { .Ok(Sink.open(n.device, fmt, 120_000u32)?) } catch { e => .Err(e) }
+    }
+    let sink: Sink = match sink_result {
         .Ok(s) => s,
         .Err(e) => {
             decoder.close()
@@ -144,12 +167,14 @@ pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim } {
             return
         },
     }
-    let rc: i32 = Sink.set_nonblock(sink)
-    if rc < 0i32 {
-        Sink.close(sink)
-        decoder.close()
-        n.pending.push(ev_error("cannot switch ALSA device to non-blocking mode"))
-        return
+    if !reuse_sink {
+        let rc: i32 = Sink.set_nonblock(sink)
+        if rc < 0i32 {
+            Sink.close(sink)
+            decoder.close()
+            n.pending.push(ev_error("cannot switch ALSA device to non-blocking mode"))
+            return
+        }
     }
     let rate: u64 = fmt.sample_rate.to_u64()
     let secs: f64 = if total > 0u64 && rate > 0u64 { total.to_f64() / rate.to_f64() } else { 0.0 }
@@ -174,7 +199,7 @@ pub fn native_set_paused(mut n: Native, paused: bool) {
 }
 
 pub fn native_stop(mut n: Native) needs { std.sys.Fs, AlsaShim } {
-    close_sink(mut n)
+    drain_and_close_sink(mut n)
     close_decoder(mut n)
     n.pending.clear()
     n.pending_pcm.clear()
@@ -359,8 +384,7 @@ priv fn native_pump(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, A
             out.push(ev_timepos(played.to_f64() / rate.to_f64()))
         }
     }
-    if n.stream_done && n.pending_pos >= n.pending_pcm.len() && delay <= 0i64 {
-        close_sink(mut n)
+    if n.stream_done && n.pending_pos >= n.pending_pcm.len() {
         n.ended = true
         out.push(ev_kind(.EndFileEof))
     }

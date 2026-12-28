@@ -140,6 +140,39 @@ test "native emits spectrum events with live levels while decoding" {
     }
 }
 
+test "native keeps the ALSA sink open across tracks" {
+    provide { std.sys.MemFs, AlsaShim } {
+        std.sys.Fs.write("/a.flac", stereo_flac(1000u64))?
+        std.sys.Fs.write("/b.flac", stereo_flac(1000u64))?
+        let n: Native = Native { device: "null", volume: 100u64 }
+        native_load(mut n, "/a.flac")
+        let events: Vec<MpvEvent> = []
+        native_poll(mut n, mut events)
+        assert n.ended
+        let kept: bool = match n.sink {
+            .Some(_) => true,
+            .None => false,
+        }
+        assert kept
+        native_load(mut n, "/b.flac")
+        assert !n.ended
+        events.clear()
+        native_poll(mut n, mut events)
+        let saw_end: bool = false
+        for e in events {
+            if e.kind is .EndFileEof { saw_end = true }
+        }
+        assert saw_end
+        native_stop(mut n)
+        let closed: bool = match n.sink {
+            .Some(_) => false,
+            .None => true,
+        }
+        assert closed
+        native_close(mut n)
+    }
+}
+
 test "native seek starts inside a decoded frame at the target sample" {
     provide { std.sys.MemFs, AlsaShim } {
         let stream: Vec<u8> = stereo_flac(10_000u64)

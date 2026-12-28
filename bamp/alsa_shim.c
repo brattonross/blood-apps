@@ -107,7 +107,17 @@ int bplay_pcm_drain(void *handle, char *err, size_t err_cap) {
         return -EINVAL;
     }
     BplayPcm *h = handle;
+    snd_pcm_state_t state = snd_pcm_state(h->pcm);
+    if (state != SND_PCM_STATE_RUNNING && state != SND_PCM_STATE_PAUSED &&
+        state != SND_PCM_STATE_DRAINING) {
+        return 0;
+    }
     int rc = snd_pcm_drain(h->pcm);
+    if (rc == -EAGAIN) {
+        snd_pcm_nonblock(h->pcm, 0);
+        rc = snd_pcm_drain(h->pcm);
+        snd_pcm_nonblock(h->pcm, 1);
+    }
     if (rc < 0) {
         bplay_err(err, err_cap, snd_strerror(rc));
         return rc;
