@@ -162,11 +162,6 @@ typedef struct {
     double sky_saturation;
     double sky_lightness;
     double sky_accent;
-    int posture;
-    int bar_hover;
-    double posture_vis;
-    guint vis_timer;
-    GtkWidget *bar_content;
     GtkWidget *sky_arc;
     char *hypr_socket;
     GThread *hypr_thread;
@@ -652,55 +647,6 @@ static void bsh_ribbon(Bshell *b, cairo_t *cr, double x, double y, double w, dou
     cairo_stroke(cr);
 }
 
-static void bsh_apply_bar_vis(Bshell *b) {
-    if (b == NULL) return;
-    if (b->bar_content != NULL) gtk_widget_set_opacity(b->bar_content, b->posture_vis);
-    if (b->bar_bg != NULL) gtk_widget_queue_draw(b->bar_bg);
-}
-
-static double bsh_vis_target(Bshell *b) {
-    if (b == NULL) return 1.0;
-    if (b->posture == 1 && !b->bar_hover) return 0.45;
-    return 1.0;
-}
-
-static gboolean bsh_vis_tick(gpointer data) {
-    Bshell *b = (Bshell *)data;
-    if (b == NULL || b->closed) return G_SOURCE_REMOVE;
-    double target = bsh_vis_target(b);
-    double step = 0.22;
-    if (b->posture_vis < target) {
-        b->posture_vis += step;
-        if (b->posture_vis >= target - 0.002) b->posture_vis = target;
-    } else if (b->posture_vis > target) {
-        b->posture_vis -= step;
-        if (b->posture_vis <= target + 0.002) b->posture_vis = target;
-    }
-    bsh_apply_bar_vis(b);
-    if (fabs(b->posture_vis - target) < 0.001) {
-        b->vis_timer = 0;
-        return G_SOURCE_REMOVE;
-    }
-    return G_SOURCE_CONTINUE;
-}
-
-static void bsh_update_posture_visibility(Bshell *b) {
-    if (b == NULL) return;
-    double target = bsh_vis_target(b);
-    if (b->reduced) {
-        if (b->vis_timer != 0) { g_source_remove(b->vis_timer); b->vis_timer = 0; }
-        b->posture_vis = target;
-        bsh_apply_bar_vis(b);
-        return;
-    }
-    if (fabs(target - b->posture_vis) < 0.002) {
-        b->posture_vis = target;
-        bsh_apply_bar_vis(b);
-        return;
-    }
-    if (b->vis_timer == 0) b->vis_timer = g_timeout_add(33u, bsh_vis_tick, b);
-}
-
 static void draw_sky_arc_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
     (void)area;
     Bshell *b = (Bshell *)user_data;
@@ -1053,14 +999,10 @@ static void draw_bar_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int hei
     double h = (double)height;
     double t = b->seed * 1.9 + (double)b->energy * 3.0;
     int dark = bsh_is_dark(b);
-    double vis = b->posture_vis;
-    if (vis < 0.0) vis = 0.0;
-    if (vis > 1.0) vis = 1.0;
-    double dim = 0.30 + 0.70 * vis;
     BshColor top = mix_color(b->bg, b->surface, 0.62);
     BshColor bot = mix_color(b->bg, b->fg, 0.035);
-    double a_top = (dark ? 0.66 : 0.72) * dim;
-    double a_bot = (dark ? 0.54 : 0.62) * dim;
+    double a_top = dark ? 0.66 : 0.72;
+    double a_bot = dark ? 0.54 : 0.62;
     cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, h);
     cairo_pattern_add_color_stop_rgba(pat, 0.0, top.r / 255.0, top.g / 255.0, top.b / 255.0, a_top);
     cairo_pattern_add_color_stop_rgba(pat, 1.0, bot.r / 255.0, bot.g / 255.0, bot.b / 255.0, a_bot);
@@ -1071,14 +1013,14 @@ static void draw_bar_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int hei
     cairo_save(cr);
     cairo_rectangle(cr, 0.0, 0.0, w, h);
     cairo_clip(cr);
-    bsh_glint(b, cr, 0.0, 0.0, w, h, t, 0.055 * dim);
-    bsh_ribbon(b, cr, 0.0, 0.0, w, h, t, 0, (0.10 + b->energy * 0.10) * dim);
-    bsh_ribbon(b, cr, 0.0, 0.0, w, h, t, 1, (0.06 + b->pulse * 0.08) * dim);
-    bsh_grain(cr, 0.0, 0.0, w, h, 421u, width * height / 160 + 120, (dark ? 0.05 : 0.036) * dim);
-    cairo_set_source_rgba(cr, b->fg.r / 255.0, b->fg.g / 255.0, b->fg.b / 255.0, 0.09 * dim);
+    bsh_glint(b, cr, 0.0, 0.0, w, h, t, 0.055);
+    bsh_ribbon(b, cr, 0.0, 0.0, w, h, t, 0, 0.10 + b->energy * 0.10);
+    bsh_ribbon(b, cr, 0.0, 0.0, w, h, t, 1, 0.06 + b->pulse * 0.08);
+    bsh_grain(cr, 0.0, 0.0, w, h, 421u, width * height / 160 + 120, dark ? 0.05 : 0.036);
+    cairo_set_source_rgba(cr, b->fg.r / 255.0, b->fg.g / 255.0, b->fg.b / 255.0, 0.09);
     cairo_rectangle(cr, 0.0, 0.5, w, 1.0);
     cairo_fill(cr);
-    double on = (b->attune_on ? 1.0 : 0.4) * (0.35 + 0.65 * vis);
+    double on = b->attune_on ? 1.0 : 0.4;
     cairo_pattern_t *glow = cairo_pattern_create_linear(0.0, h - 8.0, 0.0, h);
     cairo_pattern_add_color_stop_rgba(glow, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
     cairo_pattern_add_color_stop_rgba(glow, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, (0.05 + b->energy * 0.06) * on);
@@ -1990,22 +1932,6 @@ static int monitor_height_default(void) {
     return geom.height > 0 ? geom.height : 1080;
 }
 
-static void on_bar_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
-    (void)ctrl; (void)x; (void)y;
-    Bshell *b = (Bshell *)data;
-    if (b == NULL) return;
-    b->bar_hover = 1;
-    bsh_update_posture_visibility(b);
-}
-
-static void on_bar_leave(GtkEventControllerMotion *ctrl, gpointer data) {
-    (void)ctrl;
-    Bshell *b = (Bshell *)data;
-    if (b == NULL) return;
-    b->bar_hover = 0;
-    bsh_update_posture_visibility(b);
-}
-
 static void build_bar(Bshell *b) {
     b->window = gtk_window_new();
     if (b->window == NULL) return;
@@ -2107,7 +2033,6 @@ static void build_bar(Bshell *b) {
     gtk_box_append(GTK_BOX(cluster), b->clock_btn);
     gtk_box_append(GTK_BOX(right), cluster);
     gtk_box_append(GTK_BOX(box), right);
-    b->bar_content = box;
     GtkWidget *root_overlay = gtk_overlay_new();
     b->bar_bg = gtk_drawing_area_new();
     gtk_widget_set_hexpand(b->bar_bg, TRUE);
@@ -2116,10 +2041,6 @@ static void build_bar(Bshell *b) {
     gtk_overlay_set_child(GTK_OVERLAY(root_overlay), b->bar_bg);
     gtk_overlay_add_overlay(GTK_OVERLAY(root_overlay), box);
     gtk_window_set_child(GTK_WINDOW(b->window), root_overlay);
-    GtkEventController *motion = gtk_event_controller_motion_new();
-    g_signal_connect(motion, "enter", G_CALLBACK(on_bar_enter), b);
-    g_signal_connect(motion, "leave", G_CALLBACK(on_bar_leave), b);
-    gtk_widget_add_controller(root_overlay, motion);
     g_signal_connect(b->window, "close-request", G_CALLBACK(close_request_cb), b);
     g_signal_connect(b->window, "destroy", G_CALLBACK(destroy_cb), b);
     gtk_window_present(GTK_WINDOW(b->window));
@@ -2173,9 +2094,6 @@ void *bsh_create(unsigned int height, const unsigned char *font, size_t font_len
     b->bar_fill = mix_color(b->bg, b->fg, 0.05);
     snprintf(b->context, sizeof b->context, "%s", "general");
     snprintf(b->mood, sizeof b->mood, "%s", "auto");
-    b->posture = 0;
-    b->bar_hover = 0;
-    b->posture_vis = 1.0;
     b->energy = 0.30;
     b->pulse = 0.25;
     b->seed = 17.0;
@@ -2251,10 +2169,6 @@ void bsh_set_theme(void *handle, const unsigned char *theme, size_t theme_len) {
         snprintf(tip, sizeof tip, "sky · sun %+.0f° · warmth %+.2f", b->sky_elevation, b->sky_warmth);
         gtk_widget_set_tooltip_text(b->sky_arc, tip);
     }
-    int posture = 0;
-    if (strcmp(b->context, "deep-work") == 0) posture = 1;
-    b->posture = posture;
-    bsh_update_posture_visibility(b);
     free(b->cal_date_source);
     b->cal_date_source = strdup("");
     build_css(b);
@@ -2840,7 +2754,6 @@ void bsh_destroy(void *handle) {
     if (b == NULL) return;
     b->closed = 1;
     b->destroying = 1;
-    if (b->vis_timer != 0) { g_source_remove(b->vis_timer); b->vis_timer = 0; }
     if (b->sess_timer != 0) { g_source_remove(b->sess_timer); b->sess_timer = 0; }
     if (b->audio_feedback_timer != 0) { g_source_remove(b->audio_feedback_timer); b->audio_feedback_timer = 0; }
     if (b->ws_anim_timer != 0) { g_source_remove(b->ws_anim_timer); b->ws_anim_timer = 0; }
