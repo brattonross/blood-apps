@@ -164,7 +164,7 @@ pub fn context_base(c: Context) -> Attunement {
             saturation: 0.78,
             lightness: -0.03,
             accent_shift: -147.0,
-            accent_saturation: 0.70,
+            accent_saturation: 0.42,
             pulse: 0.14,
             sound_gain: 0.55,
         },
@@ -175,7 +175,7 @@ pub fn context_base(c: Context) -> Attunement {
             saturation: 0.98,
             lightness: 0.01,
             accent_shift: 52.0,
-            accent_saturation: 0.74,
+            accent_saturation: 0.48,
             pulse: 0.58,
             sound_gain: 0.88,
         },
@@ -186,7 +186,7 @@ pub fn context_base(c: Context) -> Attunement {
             saturation: 0.95,
             lightness: 0.0,
             accent_shift: -57.0,
-            accent_saturation: 0.66,
+            accent_saturation: 0.42,
             pulse: 0.46,
             sound_gain: 0.34,
         },
@@ -197,7 +197,7 @@ pub fn context_base(c: Context) -> Attunement {
             saturation: 0.80,
             lightness: 0.01,
             accent_shift: 163.0,
-            accent_saturation: 0.60,
+            accent_saturation: 0.36,
             pulse: 0.24,
             sound_gain: 0.62,
         },
@@ -208,7 +208,7 @@ pub fn context_base(c: Context) -> Attunement {
             saturation: 0.72,
             lightness: -0.05,
             accent_shift: -92.0,
-            accent_saturation: 0.74,
+            accent_saturation: 0.42,
             pulse: 0.32,
             sound_gain: 0.0,
             sound_transpose: -3,
@@ -218,10 +218,10 @@ pub fn context_base(c: Context) -> Attunement {
             context: c,
             energy: 0.14,
             warmth: -0.32,
-            saturation: 0.62,
+            saturation: 0.66,
             lightness: -0.09,
             accent_shift: -110.0,
-            accent_saturation: 0.52,
+            accent_saturation: 0.32,
             pulse: 0.10,
             sound_gain: 0.22,
             sound_transpose: -2,
@@ -230,10 +230,10 @@ pub fn context_base(c: Context) -> Attunement {
             context: c,
             energy: 0.10,
             warmth: 0.0,
-            saturation: 0.62,
+            saturation: 0.66,
             lightness: -0.04,
             accent_shift: -174.0,
-            accent_saturation: 0.56,
+            accent_saturation: 0.34,
             pulse: 0.08,
             sound_gain: 0.40,
             sound_transpose: -1,
@@ -245,7 +245,7 @@ pub fn context_base(c: Context) -> Attunement {
             saturation: 0.75,
             lightness: 0.0,
             accent_shift: -122.0,
-            accent_saturation: 0.64,
+            accent_saturation: 0.36,
             pulse: 0.30,
             sound_gain: 0.80,
         },
@@ -308,7 +308,7 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
     a.saturation = clampf(a.saturation, 0.35, 1.35)
     a.lightness = clampf(a.lightness, -0.15, 0.12)
     a.accent_shift = clampf(a.accent_shift, -180.0, 180.0)
-    a.accent_saturation = clampf(a.accent_saturation, 0.6, 1.4)
+    a.accent_saturation = clampf(a.accent_saturation, 0.15, 1.4)
     a.pulse = clampf(a.pulse, 0.03, 1.0)
     a.sound_gain = clampf(a.sound_gain, 0.0, 1.2)
     if a.sound_transpose < -12 { a.sound_transpose = -12 }

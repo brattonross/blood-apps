@@ -12,12 +12,13 @@ time of day, manual mood wheel) and writes a small state that drives:
   happen every ~10 minutes during transitions, and not at all at steady midday/night.
 - **Mood-modulated theme** — `theme-engine.py` applies the same state to the active palette
   (warmth, saturation, lightness, accent shift) while preserving contrast floors and the
-  light/dark mode you chose. Each state has a muted, curated colour identity — deep-work
-  glacier cyan, browsing sage green, idle sea-glass, general slate blue, gaming cobalt,
-  night indigo, listening orchid, build amber — and the ground and surface pick up a subtle
-  tint from that state accent. Sky drift only nudges hue slightly (warm/cool) so the state
-  identity stays steady through the day. Album-art tinting is a light accent/surface kiss
-  so a warm cover does not drag the whole desktop back into red.
+  light/dark mode you chose. The palette leans earthy/natural and muted: general slate blue,
+  deep-work petrol teal, build ochre amber, listening heather, browsing sage green, gaming
+  dusk indigo, night slate indigo and idle celadon. Manual moods steer the accent while
+  keeping context influence: calm → sage green, focused → graphite slate, restless → vivid
+  violet, low → deep slate, lit → golden amber; auto follows the active context hue. Ground
+  and surface get a subtle tint from the accent, sky drift nudges warmth/coolness slightly
+  through the day, and album-art tinting stays a light accent/surface kiss.
 - **Steady context transitions** — focus changes do not immediately rewrite the theme. Deep
   work accumulates 45 seconds of cumulative code/terminal credit before it is entered, and
   once there it survives quick browser or desktop detours (35 seconds away from deep work,
