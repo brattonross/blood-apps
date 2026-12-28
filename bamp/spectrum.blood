@@ -211,9 +211,13 @@ pub fn analyzer_feed(mut a: Analyzer, pcm: [u8]) -> bool {
     fft_radix2(mut a.re, mut a.im, n)
     let raw: [f64; 24] = compute_bands(a.re.view_of(), a.im.view_of(), a.edges.view_of(), n)
     for b in 0..24u64 {
-        let decayed: f64 = a.levels[b] * 0.86
-        let next: f64 = raw[b]
-        a.levels[b] = if next > decayed { next } else { decayed }
+        let prev: f64 = a.levels[b]
+        let target: f64 = raw[b]
+        a.levels[b] = if target > prev {
+            prev + (target - prev) * 0.4
+        } else {
+            prev + (target - prev) * 0.12
+        }
     }
     a.samples.clear()
     true
