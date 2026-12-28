@@ -400,18 +400,18 @@ static void build_css(Bshell *b) {
         b->fg.r, b->fg.g, b->fg.b, b->bg.r, b->bg.g, b->bg.b);
     g_string_append_printf(css, ".battery { color: #%02x%02x%02x; font-size: 11px; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append(css, ".icon { font-family: \"OpenMono Nerd\"; font-size: 15px; }\n");
-    g_string_append_printf(css, ".right-cluster { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.38); border-radius: 9px; }\n",
+    g_string_append_printf(css, ".right-cluster { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.38); border-radius: 10px; padding: 2px; }\n",
         b->bg.r, b->bg.g, b->bg.b, dark ? 0.34 : 0.40, b->border.r, b->border.g, b->border.b);
-    g_string_append_printf(css, ".clock { padding: 0 11px; min-height: 28px; border: none; border-radius: 6px; background: transparent; }\n");
+    g_string_append_printf(css, ".clock { padding: 0 8px; min-height: 26px; border: none; border-radius: 7px; background: transparent; }\n");
     g_string_append_printf(css, ".clock-date { font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".clock-slash { font-family: \"Anton\"; font-size: 12px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".clock-time { font-family: \"Anton\"; font-size: 18px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".clock:hover { background-color: rgba(%d,%d,%d,0.16); }\n",
+    g_string_append_printf(css, ".clock:hover { background-color: rgba(%d,%d,%d,0.18); }\n",
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".clock.active { background-color: #%02x%02x%02x; color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
     g_string_append_printf(css, ".on-accent { color: #%02x%02x%02x; }\n", b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
-    g_string_append_printf(css, ".vol-ctl { padding: 0 6px; min-height: 26px; border-radius: 6px; }\n");
+    g_string_append_printf(css, ".vol-ctl { padding: 0 7px; min-height: 26px; border-radius: 7px; }\n");
     g_string_append_printf(css, ".vol-ctl:hover { background-color: rgba(%d,%d,%d,0.18); }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".vol-ctl-pct { font-family: \"OpenMono\"; font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append(css, ".card { padding: 14px; background: transparent; border: none; box-shadow: none; }\n");
@@ -701,12 +701,12 @@ static void draw_sky_arc_cb(GtkDrawingArea *area, cairo_t *cr, int width, int he
     }
 }
 
-#define WS_W 26.0
-#define WS_H 25.0
+#define WS_W 24.0
+#define WS_H 24.0
 #define WS_GAP 4.0
 #define WS_CANVAS_H 29.0
-#define WS_BLOB_H 27.0
-#define WS_BLOB_W 27.5
+#define WS_BLOB_H 26.0
+#define WS_BLOB_W 25.5
 
 static void draw_centered_label(cairo_t *cr, const char *text, const char *font, double cx, double cy, BshColor col) {
     if (text == NULL || text[0] == '\0') return;
@@ -942,7 +942,7 @@ static void draw_ws_canvas_cb(GtkDrawingArea *area, cairo_t *cr, int width, int 
         if (id == b->ws_active) col = b->accent_fg;
         else if (b->ws_hover == id) col = b->fg;
         else if (b->ws_mask[id - 1] == '1') col = b->fg;
-        draw_centered_label(cr, num, "Anton 15", x, cy, col);
+        draw_centered_label(cr, num, "Anton 12", x, cy, col);
     }
 }
 
@@ -1906,7 +1906,7 @@ static void build_bar(Bshell *b) {
     GtkWidget *left = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_valign(left, GTK_ALIGN_CENTER);
     b->ws_canvas = gtk_drawing_area_new();
-    gtk_widget_set_size_request(b->ws_canvas, 86, (int)WS_CANVAS_H);
+    gtk_widget_set_size_request(b->ws_canvas, 80, (int)WS_CANVAS_H);
     gtk_widget_set_valign(b->ws_canvas, GTK_ALIGN_CENTER);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(b->ws_canvas), draw_ws_canvas_cb, b, NULL);
     gtk_widget_set_tooltip_text(b->ws_canvas, "Switch workspace");
@@ -1944,11 +1944,11 @@ static void build_bar(Bshell *b) {
     gtk_box_append(GTK_BOX(b->battery_box), b->battery_label);
     gtk_widget_set_visible(b->battery_box, FALSE);
     gtk_box_append(GTK_BOX(right), b->battery_box);
-    GtkWidget *cluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    GtkWidget *cluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_add_css_class(cluster, "right-cluster");
     gtk_widget_set_valign(cluster, GTK_ALIGN_CENTER);
     b->clock_btn = gtk_button_new();
-    GtkWidget *clock_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    GtkWidget *clock_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_valign(clock_box, GTK_ALIGN_CENTER);
     b->clock_date_label = make_label("", "clock-date");
     gtk_widget_set_valign(b->clock_date_label, GTK_ALIGN_CENTER);
@@ -1966,10 +1966,9 @@ static void build_bar(Bshell *b) {
     g_signal_connect(b->clock_btn, "clicked", G_CALLBACK(on_button_action), NULL);
     set_pointer_cursor(b->clock_btn);
     gtk_widget_set_tooltip_text(b->clock_btn, "Calendar · weather");
-    b->vol_ctl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+    b->vol_ctl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(b->vol_ctl, "vol-ctl");
     gtk_widget_set_valign(b->vol_ctl, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_start(b->vol_ctl, 4);
     b->vol_ctl_icon = make_label("󰕿", "icon");
     gtk_widget_set_valign(b->vol_ctl_icon, GTK_ALIGN_CENTER);
     b->vol_ctl_pct = make_label("0%", "vol-ctl-pct");
@@ -1985,8 +1984,6 @@ static void build_bar(Bshell *b) {
     b->ts_indicator = gtk_drawing_area_new();
     gtk_widget_set_size_request(b->ts_indicator, 24, 26);
     gtk_widget_set_valign(b->ts_indicator, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_start(b->ts_indicator, 2);
-    gtk_widget_set_margin_end(b->ts_indicator, 2);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(b->ts_indicator), draw_tailscale_cb, b, NULL);
     gtk_widget_set_tooltip_text(b->ts_indicator, "Tailscale");
     gtk_box_append(GTK_BOX(cluster), b->ts_indicator);
@@ -1994,8 +1991,6 @@ static void build_bar(Bshell *b) {
     gtk_widget_add_css_class(b->sky_arc, "sky-arc");
     gtk_widget_set_size_request(b->sky_arc, 58, 26);
     gtk_widget_set_valign(b->sky_arc, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_start(b->sky_arc, 6);
-    gtk_widget_set_margin_end(b->sky_arc, 2);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(b->sky_arc), draw_sky_arc_cb, b, NULL);
     gtk_box_append(GTK_BOX(cluster), b->sky_arc);
     gtk_box_append(GTK_BOX(cluster), b->clock_btn);
