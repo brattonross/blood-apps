@@ -32,12 +32,6 @@ pub struct TailscaleInfo {
     pub text: str = "Checking…",
 }
 
-pub struct BtInfo {
-    pub exists: bool = false,
-    pub on: bool = false,
-    pub text: str = "Unavailable",
-}
-
 pub struct WifiInfo {
     pub exists: bool = false,
     pub on: bool = false,
@@ -466,36 +460,6 @@ pub fn parse_tailscale(text: str) -> TailscaleInfo {
         info.text = state
     }
     info
-}
-
-pub fn parse_bluetooth(show: str, connected: str) -> BtInfo {
-    let info: BtInfo = BtInfo {}
-    if show.len() == 0u64 { return info }
-    info.exists = show.contains("Controller ") || show.contains("Powered:")
-    if !info.exists { return info }
-    for line in show.lines() {
-        let t: str = line.trim()
-        if t.starts_with("Powered:") {
-            info.on = t.ends_with("yes")
-        }
-    }
-    let name: str = connected_name(connected)
-    if !info.on { info.text = "Off" }
-    else if name.len() > 0u64 { info.text = name }
-    else { info.text = "On" }
-    info
-}
-
-fn connected_name(connected: str) -> str {
-    for line in connected.lines() {
-        let t: str = line.trim()
-        if t.starts_with("Device ") {
-            let rest: str = t[7..t.len()]
-            let sp: u64 = rest.find(" ") ?? rest.len()
-            if sp < rest.len() { return rest[sp + 1u64..rest.len()].trim().clone() }
-        }
-    }
-    ""
 }
 
 priv fn split_terse_fields(line: str) -> Vec<str> {

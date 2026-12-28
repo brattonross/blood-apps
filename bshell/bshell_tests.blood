@@ -44,15 +44,13 @@ test "palette and workspace status parsing" {
     assert parse_workspace_mask(ws) == "1100000000"
 }
 
-test "weather, tailscale, bluetooth, wifi and mpris destinations parse" {
+test "weather, tailscale, wifi and mpris destinations parse" {
     let wtext: str = "{\"current_units\":{\"temperature_2m\":\"°C\",\"weather_code\":\"wmo code\",\"is_day\":\"\"},\"current\":{\"temperature_2m\":10.5,\"weather_code\":3,\"is_day\":0},\"daily_units\":{\"temperature_2m_max\":\"°C\",\"temperature_2m_min\":\"°C\",\"sunrise\":\"iso8601\",\"sunset\":\"iso8601\",\"precipitation_probability_max\":\"%\"},\"daily\":{\"temperature_2m_max\":[11.5],\"temperature_2m_min\":[5.4],\"sunrise\":[\"2026-12-27T08:05\"],\"sunset\":[\"2026-12-27T15:57\"],\"precipitation_probability_max\":[6]}}"
     let w: Weather = parse_weather(wtext)
     assert w.ready && w.temp == "11°" && w.description == "Overcast" && w.high == "12°" && w.low == "5°"
     assert w.rain == "6%" && w.sunrise == "08:05" && w.sunset == "15:57" && w.daylight == "7h 52m"
     let ts: TailscaleInfo = parse_tailscale("{\"BackendState\":\"Running\",\"TailscaleIPs\":[\"100.98.103.15\"]}")
     assert ts.ready && ts.up && ts.state == 1u64 && ts.text == "Up · 100.98.103.15"
-    let bt: BtInfo = parse_bluetooth("Controller 00:1A\n\tAlias: ness\n\tPowered: yes\n", "Device 80:99:E7:57:4E:6B WH-1000XM4\n")
-    assert bt.exists && bt.on && bt.text == "WH-1000XM4"
     let wifi: WifiInfo = parse_wifi("enp39s0:ethernet:connected:Wired\n", "disabled\n")
     assert !wifi.exists
     let wifi2: WifiInfo = parse_wifi("wlan0:wifi:connected:Home Net\n", "enabled\n")
