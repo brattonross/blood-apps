@@ -44,7 +44,7 @@ test "palette and workspace status parsing" {
     assert parse_workspace_mask(ws) == "1100000000"
 }
 
-test "weather, tailscale, bluetooth, wifi and media parsing" {
+test "weather, tailscale, bluetooth, wifi and mpris destinations parse" {
     let wtext: str = "{\"current_units\":{\"temperature_2m\":\"°C\",\"weather_code\":\"wmo code\",\"is_day\":\"\"},\"current\":{\"temperature_2m\":10.5,\"weather_code\":3,\"is_day\":0},\"daily_units\":{\"temperature_2m_max\":\"°C\",\"temperature_2m_min\":\"°C\",\"sunrise\":\"iso8601\",\"sunset\":\"iso8601\",\"precipitation_probability_max\":\"%\"},\"daily\":{\"temperature_2m_max\":[11.5],\"temperature_2m_min\":[5.4],\"sunrise\":[\"2026-12-27T08:05\"],\"sunset\":[\"2026-12-27T15:57\"],\"precipitation_probability_max\":[6]}}"
     let w: Weather = parse_weather(wtext)
     assert w.ready && w.temp == "11°" && w.description == "Overcast" && w.high == "12°" && w.low == "5°"
@@ -59,11 +59,6 @@ test "weather, tailscale, bluetooth, wifi and media parsing" {
     assert wifi2.exists && wifi2.on && wifi2.text == "Home Net"
     let dests: Vec<str> = list_mpris_dests("org.freedesktop.DBus 1\norg.mpris.MediaPlayer2.chromium.instance9 123 ross\norg.mpris.MediaPlayer2.vlc 456 ross\n")
     assert dests.len() == 2u64 && dests[0] == "org.mpris.MediaPlayer2.chromium.instance9" && dests[1] == "org.mpris.MediaPlayer2.vlc"
-    let meta: str = "a{sv} 5 \"mpris:artUrl\" s \"file:///tmp/cover.png\" \"xesam:artist\" as 1 \"Artist Name\" \"xesam:title\" s \"Track Title\""
-    let media: MediaInfo = parse_media(meta, "s \"Playing\"", dests[0])
-    assert media.present && media.playing && media.title == "Track Title" && media.artist == "Artist Name" && media.art == "/tmp/cover.png"
-    let empty: MediaInfo = parse_media("", "", "")
-    assert !empty.present && !empty.playing
 }
 
 test "wifi terse fields unescape colons and backslashes" {
@@ -71,12 +66,6 @@ test "wifi terse fields unescape colons and backslashes" {
     assert stylized.exists && stylized.text == "My:Net"
     let slashed: WifiInfo = parse_wifi("wlan0:wifi:connected:My\\\\Net\n", "enabled\n")
     assert slashed.exists && slashed.text == "My\\Net"
-}
-
-test "media metadata with an empty artist array keeps artist empty" {
-    let meta: str = "a{sv} 2 \"xesam:artist\" as 0 \"xesam:title\" s \"Track Title\""
-    let media: MediaInfo = parse_media(meta, "s \"Playing\"", "org.mpris.MediaPlayer2.test")
-    assert media.present && media.title == "Track Title" && media.artist == ""
 }
 
 test "base font css uses the requested family and size" {

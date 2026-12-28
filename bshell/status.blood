@@ -44,20 +44,12 @@ pub struct WifiInfo {
     pub text: str = "Unavailable",
 }
 
-pub struct MediaInfo {
-    pub present: bool = false,
-    pub playing: bool = false,
-    pub title: str = "Unknown track",
-    pub artist: str = "",
-    pub art: str = "",
-    pub length_ms: u64 = 0u64,
-}
-
 @derive(Copy)
 pub struct PanelState {
     pub deck_open: bool = false,
     pub deck_tab: u32 = 0u32,
     pub session: bool = false,
+    pub ctrl_focus: u32 = 0u32,
 }
 
 @derive(Copy)
@@ -643,84 +635,3 @@ pub fn parse_first_u64(text: str) -> Option<u64> {
     parsed
 }
 
-fn first_u64_after(text: str, key: str) -> Option<u64> {
-    let pat: str = "\"${key}\""
-    let pos: u64 = text.find(pat) ?? text.len()
-    if pos >= text.len() { return .None }
-    let p: u64 = pos + pat.len()
-    let n: u64 = text.len()
-    let start: u64 = p
-    let found: u64 = start
-    while found < n && !(text.byte(found) >= '0' && text.byte(found) <= '9') { found += 1u64 }
-    if found >= n { return .None }
-    let dstart: u64 = found
-    let dend: u64 = found
-    while dend < n && text.byte(dend) >= '0' && text.byte(dend) <= '9' { dend += 1u64 }
-    let raw: str = text[dstart..dend].clone()
-    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow { .. } => .None,
-    }
-    parsed
-}
-
-fn quoted_value_after(text: str, key: str) -> str {
-    let pat: str = "\"${key}\""
-    let pos: u64 = text.find(pat) ?? text.len()
-    if pos >= text.len() { return "" }
-    let n: u64 = text.len()
-    let p: u64 = pos + pat.len()
-    while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
-    if p < n && text.byte(p) == 's' && (p + 1u64 == n || text.byte(p + 1u64) == ' ' || text.byte(p + 1u64) == '\t') {
-        p += 1u64
-    } else if p + 1u64 < n && text.byte(p) == 'a' && text.byte(p + 1u64) == 's' {
-        p += 2u64
-        while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
-        let start: u64 = p
-        while p < n && text.byte(p) >= '0' && text.byte(p) <= '9' { p += 1u64 }
-        if p == start { return "" }
-        let parsed: Option<u64> = try { .Some(std.num.parse_u64(text[start..p])?) } catch {
-            std.Malformed { .. } => .None,
-            std.Overflow { .. } => .None,
-        }
-        let count: u64 = match parsed { .Some(v) => v, .None => return "" }
-        if count == 0u64 { return "" }
-    } else {
-        return ""
-    }
-    while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
-    if p >= n || text.byte(p) != '"' { return "" }
-    p += 1u64
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    while p < n {
-        let b: u8 = text.byte(p)
-        if b == '\\' && p + 1u64 < n {
-            out.push_byte(text.byte(p + 1u64))
-            p += 2u64
-            continue
-        }
-        if b == '"' { break }
-        out.push_byte(b)
-        p += 1u64
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-pub fn parse_media(meta: str, status: str, dest: str) -> MediaInfo {
-    let info: MediaInfo = MediaInfo {}
-    if dest.len() == 0u64 { return info }
-    info.present = true
-    info.playing = status.contains("Playing")
-    let title: str = quoted_value_after(meta, "xesam:title")
-    let artist: str = quoted_value_after(meta, "xesam:artist")
-    if title.len() > 0u64 { info.title = title }
-    info.artist = artist
-    let raw_art: str = quoted_value_after(meta, "mpris:artUrl")
-    if raw_art.starts_with("file://") {
-        info.art = raw_art[7u64..raw_art.len()].clone()
-    } else if raw_art.len() > 0u64 && !raw_art.contains("://") {
-        info.art = raw_art
-    }
-    info.length_ms = first_u64_after(meta, "mpris:length") ?? 0u64
-    info
-}

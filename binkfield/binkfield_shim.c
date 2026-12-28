@@ -75,7 +75,9 @@ typedef struct {
     float tgt_px;
     float tgt_py;
     float pointer_glow;
-    float tgt_pointer_glow;
+    float last_nx;
+    float last_ny;
+    int has_last_pointer;
     int frozen;
     int dirty;
     int64_t next_ptr_us;
@@ -161,6 +163,12 @@ static const char *FS_LIQUID =
     "  vec2 uv = v_uv;\n"
     "  float aspect = u_res.x / max(u_res.y, 1.0);\n"
     "  vec2 p = (uv - 0.5) * vec2(aspect, 1.0) * 2.0;\n"
+    "  vec2 pp = (u_pointer - 0.5) * vec2(aspect, 1.0) * 2.0;\n"
+    "  vec2 pv = p - pp;\n"
+    "  float pd = length(pv);\n"
+    "  float pstrength = u_pointer_glow;\n"
+    "  float rwave = sin(pd * 24.0 - u_time * 7.0) * exp(-pd * pd * 4.6) * pstrength;\n"
+    "  if (pd > 0.0001 && pstrength > 0.001) p += (pv / pd) * rwave * 0.028;\n"
     "  float t = u_time * (0.014 + 0.008 * u_pulse) + u_seed * 0.001;\n"
     "  vec2 off = vec2(u_seed * 0.017, u_seed * 0.031);\n"
     "  vec2 q = vec2(fbm(p * 1.02 + off + vec2(0.0, t)), fbm(p * 1.02 + off + vec2(5.2, -t * 0.8)));\n"
@@ -185,13 +193,9 @@ static const char *FS_LIQUID =
     "  float rr = length(rp);\n"
     "  float ring = smoothstep(0.065, 0.0, abs(rr - u_ripple_radius));\n"
     "  col += u_accent_text * ring * u_ripple_alpha * 0.45;\n"
-    "  vec2 pp = (u_pointer - 0.5) * vec2(aspect, 1.0) * 2.0;\n"
-    "  float pd = length(p - pp);\n"
-    "  float caustic = fbm(p * 3.2 + vec2(u_time * 0.12, -u_time * 0.09)) * fbm(p * 5.5 - pp * 0.8 + vec2(0.0, u_time * 0.055));\n"
-    "  float web = smoothstep(0.19, 0.38, caustic);\n"
-    "  float halo = exp(-pd * pd * 4.2);\n"
-    "  col += mix(u_accent_text, vec3(1.0), 0.30) * web * halo * (0.10 + 0.08 * u_energy) * u_pointer_glow;\n"
-    "  col += u_accent * exp(-pd * pd * 9.0) * 0.05 * u_pointer_glow;\n"
+    "  float pring = sin(pd * 21.0 - u_time * 7.0) * exp(-pd * pd * 4.2) * pstrength;\n"
+    "  col += u_accent_text * pring * (0.022 + 0.010 * u_energy);\n"
+    "  col += u_accent * exp(-pd * pd * 12.0) * 0.016 * pstrength;\n"
     "  float vig = smoothstep(1.55, 0.35, length((uv - 0.5) * vec2(1.0, 1.35)));\n"
     "  col *= mix(0.74, 1.0, vig);\n"
     "  float n = hash21(gl_FragCoord.xy * 0.7 + u_seed);\n"
@@ -398,7 +402,7 @@ static int init_egl(InkField *f) {
 
 static void update_pointer_from_hypr(InkField *f, int64_t now) {
     if (now < f->next_ptr_us) return;
-    f->next_ptr_us = now + 250000;
+    f->next_ptr_us = now + 34000;
     const char *rt = getenv("XDG_RUNTIME_DIR");
     const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
     if (!rt || !sig || rt[0] == '\0' || sig[0] == '\0') return;
@@ -435,9 +439,24 @@ static void update_pointer_from_hypr(InkField *f, int64_t now) {
     if (nx > 1.0) nx = 1.0;
     if (ny < 0.0) ny = 0.0;
     if (ny > 1.0) ny = 1.0;
+    if (f->has_last_pointer) {
+        double dx = nx - (double)f->last_nx;
+        double dy = ny - (double)f->last_ny;
+        double px_x = dx * (double)(f->width > 0 ? f->width : 1);
+        double px_y = dy * (double)(f->height > 0 ? f->height : 1);
+        double px_move = sqrt(px_x * px_x + px_y * px_y);
+        if (px_move > 1.5) {
+            float boost = (float)(px_move / 170.0);
+            if (boost > 0.85f) boost = 0.85f;
+            f->pointer_glow += boost;
+            if (f->pointer_glow > 1.0f) f->pointer_glow = 1.0f;
+        }
+    }
+    f->last_nx = (float)nx;
+    f->last_ny = (float)ny;
+    f->has_last_pointer = 1;
     f->tgt_px = (float)nx;
     f->tgt_py = (float)ny;
-    f->tgt_pointer_glow = 1.0f;
 }
 
 static int render_frame(InkField *f) {
@@ -477,16 +496,17 @@ static int render_frame(InkField *f) {
         f->cur_energy += (f->tgt_energy - f->cur_energy) * k;
         f->cur_pulse += (f->tgt_pulse - f->cur_pulse) * k;
         f->cur_seed = f->tgt_seed;
-        float kp = 1.0f - expf(-dt * 3.4f);
+        float kp = 1.0f - expf(-dt * 24.0f);
+        update_pointer_from_hypr(f, now);
         f->cur_px += (f->tgt_px - f->cur_px) * kp;
         f->cur_py += (f->tgt_py - f->cur_py) * kp;
-        f->pointer_glow += (f->tgt_pointer_glow - f->pointer_glow) * kp;
+        f->pointer_glow *= expf(-dt * 5.2f);
+        if (f->pointer_glow < 0.001f) f->pointer_glow = 0.0f;
         if (f->ripple_alpha > 0.001f) {
             f->ripple_radius += dt * 0.45f;
             f->ripple_alpha *= expf(-dt * 2.2f);
             if (f->ripple_alpha < 0.002f) f->ripple_alpha = 0.0f;
         }
-        update_pointer_from_hypr(f, now);
     }
     int w = f->width;
     int h = f->height;
@@ -643,7 +663,9 @@ void *bw_create(void) {
     f->tgt_px = 0.5f;
     f->tgt_py = 0.5f;
     f->pointer_glow = 0.0f;
-    f->tgt_pointer_glow = 0.0f;
+    f->last_nx = 0.5f;
+    f->last_ny = 0.5f;
+    f->has_last_pointer = 0;
     f->frozen = 0;
     f->dirty = 1;
     f->next_ptr_us = 0;

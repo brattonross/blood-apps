@@ -19,6 +19,9 @@ options:
 ipc targets:
   calendar toggle|open|close
   controls toggle|open|close
+  audio toggle|open|close
+  bluetooth toggle|open|close
+  tailscale toggle|open|close
   session toggle|open|close
   media playPause|next|previous
   mic toggle
@@ -34,14 +37,12 @@ priv extern service BShellShim {
     fn set_submap(handle: std.ffi.MutPtr<u8>, submap: [u8]) = "bsh_set_submap";
     fn set_clock(handle: std.ffi.MutPtr<u8>, clock: [u8], date_header: [u8]) = "bsh_set_clock";
     fn set_battery(handle: std.ffi.MutPtr<u8>, visible: i32, icon: [u8], text: [u8]) = "bsh_set_battery";
-    fn set_panels(handle: std.ffi.MutPtr<u8>, deck_open: i32, deck_tab: i32, session: i32) = "bsh_set_panels";
+    fn set_panels(handle: std.ffi.MutPtr<u8>, deck_open: i32, deck_tab: i32, session: i32, ctrl_focus: i32) = "bsh_set_panels";
     fn set_weather(handle: std.ffi.MutPtr<u8>, icon: [u8], temp: [u8], desc: [u8], high: [u8], low: [u8], rain: [u8], sunrise: [u8], sunset: [u8], daylight: [u8]) = "bsh_set_weather";
     fn set_audio(handle: std.ffi.MutPtr<u8>, volume: i32, muted: i32, mic_muted: i32) = "bsh_set_audio";
     fn set_bluetooth(handle: std.ffi.MutPtr<u8>, exists: i32, on: i32, text: [u8]) = "bsh_set_bluetooth";
     fn set_wifi(handle: std.ffi.MutPtr<u8>, exists: i32, on: i32, text: [u8]) = "bsh_set_wifi";
     fn set_tailscale(handle: std.ffi.MutPtr<u8>, ready: i32, up: i32, state: i32, text: [u8]) = "bsh_set_tailscale";
-    fn set_media(handle: std.ffi.MutPtr<u8>, present: i32, playing: i32, title: [u8], artist: [u8], art: [u8]) = "bsh_set_media";
-    fn set_media_progress(handle: std.ffi.MutPtr<u8>, pos_ms: u64, len_ms: u64) = "bsh_set_media_progress";
     fn set_system(handle: std.ffi.MutPtr<u8>, cpu: [u8], mem: [u8], temp: [u8]) = "bsh_set_system";
     fn poll_event(handle: std.ffi.MutPtr<u8>) -> i64 = "bsh_poll_event";
     fn spawn_async(cmd: [u8]) = "bsh_spawn_async";
@@ -312,10 +313,10 @@ fn update_palette(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.
 }
 
 fn mpris_player_props(dest: str) -> str needs { std.sys.Process } {
-    run_capture("busctl", ["--user", "get-property", dest.clone(), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus", "Metadata", "Position"])
+    run_capture("busctl", ["--user", "get-property", dest.clone(), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"])
 }
 
-fn update_media(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Process, BShellShim } {
+fn update_media(mut st: RuntimeState) needs { std.sys.Process } {
     let chosen: str = ""
     let chosen_props: str = ""
     let cached_valid: bool = false
@@ -364,28 +365,12 @@ fn update_media(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sy
     if chosen.len() == 0u64 {
         st.media_dest = ""
         st.last_media_playing = false
-        let eb: Vec<u8> = std.bytes.of_str("")
-        BShellShim.set_media(handle, 0i32, 0i32, eb.view_of(), eb.view_of(), eb.view_of())
-        BShellShim.set_media_progress(handle, 0u64, 0u64)
         return
     }
     let pl: Vec<str> = chosen_props.lines()
     let status: str = if pl.len() > 0u64 { pl[0].clone() } else { "" }
-    let meta: str = if pl.len() > 1u64 { pl[1].clone() } else { "" }
-    let pos_line: str = if pl.len() > 2u64 { pl[2].clone() } else { "" }
-    let info: MediaInfo = parse_media(meta, status, chosen)
     st.media_dest = chosen
-    let tb: Vec<u8> = std.bytes.of_str(info.title)
-    let ab: Vec<u8> = std.bytes.of_str(info.artist)
-    let rtb: Vec<u8> = std.bytes.of_str(info.art)
-    BShellShim.set_media(handle, if info.present { 1i32 } else { 0i32 }, if info.playing { 1i32 } else { 0i32 }, tb.view_of(), ab.view_of(), rtb.view_of())
-    if info.length_ms > 0u64 {
-        let pos_ms: u64 = parse_first_u64(pos_line) ?? 0u64
-        BShellShim.set_media_progress(handle, pos_ms, info.length_ms)
-    } else {
-        BShellShim.set_media_progress(handle, 0u64, 0u64)
-    }
-    st.last_media_playing = info.playing
+    st.last_media_playing = status.contains("Playing")
 }
 
 fn read_cpu_temp() -> str needs { std.sys.Fs } {
@@ -414,42 +399,58 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
     } else if action == 2i64 {
         st.panels.deck_open = false
         st.panels.session = false
+        st.panels.ctrl_focus = 0u32
     } else if action == 3i64 {
-        if st.panels.deck_open {
+        if st.panels.deck_open && st.panels.deck_tab == 0u32 {
             st.panels.deck_open = false
+            st.panels.ctrl_focus = 0u32
         } else {
             st.panels.deck_open = true
             st.panels.deck_tab = 0u32
+            st.panels.ctrl_focus = 0u32
             st.panels.session = false
         }
     } else if action == 4i64 {
         st.panels.deck_open = true
         st.panels.deck_tab = 0u32
+        st.panels.ctrl_focus = 0u32
         st.panels.session = false
     } else if action == 5i64 {
-        if st.panels.deck_open && st.panels.deck_tab == 0u32 { st.panels.deck_open = false }
-    } else if action == 6i64 {
-        if st.panels.deck_open && st.panels.deck_tab == 1u32 {
+        if st.panels.deck_open && st.panels.deck_tab == 0u32 {
             st.panels.deck_open = false
+            st.panels.ctrl_focus = 0u32
+        }
+    } else if action == 6i64 {
+        let focus: u32 = if value > 0i32 { value.to_u32() } else { 0u32 }
+        if st.panels.deck_open && st.panels.deck_tab == 1u32 && (focus == 0u32 || st.panels.ctrl_focus == focus) {
+            st.panels.deck_open = false
+            st.panels.ctrl_focus = 0u32
         } else {
             st.panels.deck_open = true
             st.panels.deck_tab = 1u32
+            st.panels.ctrl_focus = focus
             st.panels.session = false
         }
     } else if action == 7i64 {
         st.panels.deck_open = true
         st.panels.deck_tab = 1u32
+        st.panels.ctrl_focus = if value > 0i32 { value.to_u32() } else { 0u32 }
         st.panels.session = false
     } else if action == 8i64 {
-        if st.panels.deck_open && st.panels.deck_tab == 1u32 { st.panels.deck_open = false }
+        if st.panels.deck_open && st.panels.deck_tab == 1u32 {
+            st.panels.deck_open = false
+            st.panels.ctrl_focus = 0u32
+        }
     } else if action == 9i64 {
         if st.panels.session { st.panels.session = false } else {
             st.panels.session = true
             st.panels.deck_open = false
+            st.panels.ctrl_focus = 0u32
         }
     } else if action == 10i64 {
         st.panels.session = true
         st.panels.deck_open = false
+        st.panels.ctrl_focus = 0u32
     } else if action == 11i64 {
         st.panels.session = false
     } else if action == 12i64 {
@@ -477,10 +478,12 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
         st.panels.session = false
     } else if action == 21i64 {
         st.panels.deck_open = true
-        st.panels.deck_tab = value.to_u32()
+        st.panels.deck_tab = if value >= 1i32 { 1u32 } else { 0u32 }
+        st.panels.ctrl_focus = 0u32
         st.panels.session = false
     } else if action == 22i64 {
         st.panels.deck_open = false
+        st.panels.ctrl_focus = 0u32
     } else if action == 23i64 {
         update_hypr(handle)
     }
@@ -579,10 +582,10 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
     update_tailscale(handle)
     update_bluetooth(handle, mut st)
     update_wifi(handle, mut st)
-    update_media(handle, mut st)
+    update_media(mut st)
     update_system(handle, mut st)
     trigger_weather_fetch(st)
-    BShellShim.set_panels(handle, 0i32, 0i32, 0i32)
+    BShellShim.set_panels(handle, 0i32, 0i32, 0i32, 0i32)
 
     let start: u64 = std.perf.now_ns()
     let limit_ns: u64 = o.seconds * 1_000_000_000u64
@@ -620,7 +623,8 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
         BShellShim.set_panels(handle,
             if st.panels.deck_open { 1i32 } else { 0i32 },
             if st.panels.deck_open { st.panels.deck_tab.to_i32() } else { 0i32 },
-            if st.panels.session { 1i32 } else { 0i32 })
+            if st.panels.session { 1i32 } else { 0i32 },
+            if st.panels.deck_open { st.panels.ctrl_focus.to_i32() } else { 0i32 })
         if BShellShim.pump(handle) == 0i32 {
             running = false
             break
@@ -638,7 +642,7 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
             next_audio = now + 500_000_000u64
         }
         if now >= next_media {
-            update_media(handle, mut st)
+            update_media(mut st)
             let media_delay: u64 = if st.media_dest.len() > 0u64 && st.last_media_playing { 500_000_000u64 } else if st.media_dest.len() > 0u64 { 1_000_000_000u64 } else { 1_500_000_000u64 }
             next_media = now + media_delay
         }

@@ -11,10 +11,11 @@ flow through without restarting the surface.
 
 ## Reactive details
 
-- **Pointer caustic** — the surface polls Hyprland's cursor position about four
-  times a second over the command socket and paints a soft caustic web and glow
-  that follows the pointer. The light eases toward new positions and stays
-  subtle enough to read as light in the ink.
+- **Pointer ripples** — the surface samples Hyprland's cursor position every
+  frame over the command socket; mouse movement injects a short burst of ripple
+  energy that locally warps the ink and adds a faint expanding ring, then decays
+  quickly. A still cursor leaves the field completely calm, and reduced motion
+  drops pointer effects entirely.
 - **Sound ripples** — `bchime` writes the last cue to `~/.cache/bchime/last`;
   `binkfield` reads new events and expands a ring from the field, weighted by
   cue importance (`success`/`commit` strongest, workspace/window cues smallest).
