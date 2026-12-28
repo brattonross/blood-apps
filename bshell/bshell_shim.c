@@ -76,15 +76,30 @@ typedef struct {
     GtkWidget *battery_label;
     GtkWidget *clock_btn;
     GtkWidget *deck_window;
+    GtkWidget *deck_wrap;
     GtkWidget *deck_stack;
     GtkWidget *cal_page;
     GtkWidget *ctl_page;
+    GtkWidget *audio_page;
+    GtkWidget *bt_page;
+    GtkWidget *ts_page;
     int deck_open;
     int deck_tab;
-    int ctrl_focus;
     GtkWidget *quick_audio;
     GtkWidget *quick_bt;
     GtkWidget *quick_ts;
+    GtkWidget *slim_vol_icon;
+    GtkWidget *slim_vol_pct;
+    GtkWidget *slim_vol_scale;
+    GtkWidget *slim_mic_btn;
+    GtkWidget *slim_mic_icon;
+    GtkWidget *slim_mic_status;
+    GtkWidget *slim_bt_tile;
+    GtkWidget *slim_bt_icon;
+    GtkWidget *slim_bt_status;
+    GtkWidget *slim_ts_tile;
+    GtkWidget *slim_ts_dot;
+    GtkWidget *slim_ts_status;
     GtkWidget *cal_date_label;
     GtkWidget *weather_icon_label;
     GtkWidget *weather_temp_label;
@@ -416,8 +431,8 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, ".quick-btn.on { color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".quick-btn.active { background-color: rgba(%d,%d,%d,0.22); color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".tile.focus, .row.focus { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.14); }\n",
-        b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
+    g_string_append_printf(css, ".row.alert-row { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.12); }\n",
+        b->alert.r, b->alert.g, b->alert.b, b->alert.r, b->alert.g, b->alert.b);
     g_string_append(css, ".card { padding: 18px; background: transparent; border: none; box-shadow: none; }\n");
     g_string_append_printf(css, ".muted { color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".small { font-size: 11px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
@@ -1378,7 +1393,7 @@ static GtkWidget *make_popup_window(Bshell *b, const char *namespace_name, GtkWi
     return win;
 }
 
-static GtkWidget *make_popup_card(Bshell *b, GtkWidget *overlay, int width, GtkAlign halign, GtkAlign valign, int margin_top, int margin_right) {
+static GtkWidget *make_popup_card(Bshell *b, GtkWidget *overlay, int width, GtkAlign halign, GtkAlign valign, int margin_top, int margin_right, GtkWidget **wrap_out) {
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_add_css_class(content, "card");
     gtk_widget_set_hexpand(content, TRUE);
@@ -1399,6 +1414,7 @@ static GtkWidget *make_popup_card(Bshell *b, GtkWidget *overlay, int width, GtkA
     if (margin_right > 0) gtk_widget_set_margin_end(wrap, margin_right);
     if (b->card_bg_count < 8) b->card_bgs[b->card_bg_count++] = bg;
     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), wrap);
+    if (wrap_out != NULL) *wrap_out = wrap;
     return content;
 }
 
@@ -1687,12 +1703,97 @@ static GtkWidget *build_controls_page(Bshell *b) {
     return page;
 }
 
+static GtkWidget *build_audio_page(Bshell *b) {
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(page, "deck-page");
+    gtk_widget_set_hexpand(page, TRUE);
+    gtk_widget_set_vexpand(page, TRUE);
+    GtkWidget *row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    b->slim_vol_icon = make_label("󰕿", "vol-icon");
+    gtk_widget_set_valign(b->slim_vol_icon, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row1), b->slim_vol_icon);
+    GtkWidget *lbl = make_label("Output volume", "small");
+    gtk_widget_add_css_class(lbl, "kinky");
+    gtk_widget_set_hexpand(lbl, TRUE);
+    gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row1), lbl);
+    b->slim_vol_pct = make_label("0%", "vol-value");
+    gtk_widget_set_valign(b->slim_vol_pct, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row1), b->slim_vol_pct);
+    gtk_box_append(GTK_BOX(page), row1);
+    b->slim_vol_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 100.0, 1.0);
+    gtk_scale_set_draw_value(GTK_SCALE(b->slim_vol_scale), FALSE);
+    gtk_scale_set_digits(GTK_SCALE(b->slim_vol_scale), 0);
+    gtk_widget_set_hexpand(b->slim_vol_scale, TRUE);
+    g_object_set_data(G_OBJECT(b->slim_vol_scale), "bshell", b);
+    g_signal_connect(b->slim_vol_scale, "value-changed", G_CALLBACK(on_volume_changed), NULL);
+    gtk_box_append(GTK_BOX(page), b->slim_vol_scale);
+    GtkWidget *sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_widget_add_css_class(sep, "separator");
+    gtk_box_append(GTK_BOX(page), sep);
+    GtkWidget *mic_btn = gtk_button_new();
+    gtk_widget_add_css_class(mic_btn, "row");
+    attach_action(mic_btn, b, EV_MIC_TOGGLE, 0);
+    g_signal_connect(mic_btn, "clicked", G_CALLBACK(on_button_action), NULL);
+    set_pointer_cursor(mic_btn);
+    GtkWidget *mrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
+    gtk_widget_set_hexpand(mrow, TRUE);
+    GtkWidget *mwrap = make_tile_icon_wrap(b, "󰍬", "row-icon", &b->slim_mic_icon);
+    gtk_box_append(GTK_BOX(mrow), mwrap);
+    GtkWidget *mcol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(mcol, TRUE);
+    gtk_widget_set_valign(mcol, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(mcol), make_label("MICROPHONE", "row-title"));
+    b->slim_mic_status = make_label("On", "row-value");
+    gtk_box_append(GTK_BOX(mcol), b->slim_mic_status);
+    gtk_box_append(GTK_BOX(mrow), mcol);
+    gtk_button_set_child(GTK_BUTTON(mic_btn), mrow);
+    b->slim_mic_btn = mic_btn;
+    gtk_box_append(GTK_BOX(page), mic_btn);
+    return page;
+}
+
+static GtkWidget *build_bluetooth_page(Bshell *b) {
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(page, "deck-page");
+    gtk_widget_set_hexpand(page, TRUE);
+    gtk_widget_set_vexpand(page, TRUE);
+    b->slim_bt_tile = make_toggle_tile(b, "󰂯", "BLUETOOTH", &b->slim_bt_icon, &b->slim_bt_status, EV_BT_TOGGLE, "row-icon-big");
+    gtk_box_append(GTK_BOX(page), b->slim_bt_tile);
+    return page;
+}
+
+static GtkWidget *build_tailscale_page(Bshell *b) {
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(page, "deck-page");
+    gtk_widget_set_hexpand(page, TRUE);
+    gtk_widget_set_vexpand(page, TRUE);
+    GtkWidget *tile = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    gtk_widget_add_css_class(tile, "tile");
+    gtk_widget_add_css_class(tile, "ts-tile");
+    gtk_widget_set_hexpand(tile, TRUE);
+    gtk_box_append(GTK_BOX(tile), make_label("TAILSCALE", "tile-title"));
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    b->slim_ts_dot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(b->slim_ts_dot, "status-dot");
+    gtk_widget_add_css_class(b->slim_ts_dot, "dot-muted");
+    gtk_widget_set_valign(b->slim_ts_dot, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row), b->slim_ts_dot);
+    b->slim_ts_status = make_label("", "tile-value");
+    gtk_label_set_ellipsize(GTK_LABEL(b->slim_ts_status), PANGO_ELLIPSIZE_END);
+    gtk_box_append(GTK_BOX(row), b->slim_ts_status);
+    gtk_box_append(GTK_BOX(tile), row);
+    b->slim_ts_tile = tile;
+    gtk_box_append(GTK_BOX(page), tile);
+    return page;
+}
+
 static void build_deck(Bshell *b) {
     GtkWidget *overlay = NULL;
     GtkWidget *bg = NULL;
     b->deck_window = make_popup_window(b, "bshell-deck", &overlay, &bg);
     attach_backdrop(bg, b, EV_DECK_CLOSE);
-    GtkWidget *card = make_popup_card(b, overlay, 420, GTK_ALIGN_END, GTK_ALIGN_START, b->height + 8, 18);
+    GtkWidget *card = make_popup_card(b, overlay, 420, GTK_ALIGN_END, GTK_ALIGN_START, b->height + 8, 18, &b->deck_wrap);
     GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     GtkWidget *hspacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(hspacer, TRUE);
@@ -1711,8 +1812,14 @@ static void build_deck(Bshell *b) {
     gtk_widget_set_vexpand(b->deck_stack, TRUE);
     b->cal_page = build_calendar_page(b);
     b->ctl_page = build_controls_page(b);
+    b->audio_page = build_audio_page(b);
+    b->bt_page = build_bluetooth_page(b);
+    b->ts_page = build_tailscale_page(b);
     gtk_stack_add_named(GTK_STACK(b->deck_stack), b->cal_page, "calendar");
     gtk_stack_add_named(GTK_STACK(b->deck_stack), b->ctl_page, "controls");
+    gtk_stack_add_named(GTK_STACK(b->deck_stack), b->audio_page, "audio");
+    gtk_stack_add_named(GTK_STACK(b->deck_stack), b->bt_page, "bluetooth");
+    gtk_stack_add_named(GTK_STACK(b->deck_stack), b->ts_page, "tailscale");
     gtk_stack_set_visible_child_name(GTK_STACK(b->deck_stack), "calendar");
     gtk_box_append(GTK_BOX(card), b->deck_stack);
 }
@@ -1773,7 +1880,7 @@ static void build_session(Bshell *b) {
     b->sess_window = make_popup_window(b, "bshell-session", &overlay, &bg);
     gtk_widget_add_css_class(bg, "session-bg");
     attach_backdrop(bg, b, EV_SESSION_CLOSE);
-    GtkWidget *card = make_popup_card(b, overlay, 620, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, 0, 0);
+    GtkWidget *card = make_popup_card(b, overlay, 620, GTK_ALIGN_CENTER, GTK_ALIGN_CENTER, 0, 0, NULL);
     b->sess_card = card;
     GtkWidget *thead = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(thead, GTK_ALIGN_CENTER);
@@ -2206,35 +2313,30 @@ void bsh_set_battery(void *handle, int visible, const unsigned char *icon, size_
     set_label_bytes(b->battery_label, text, text_len);
 }
 
-static void apply_ctrl_focus(Bshell *b) {
+static void apply_quick_active(Bshell *b) {
     if (b == NULL) return;
-    set_class_flag(b->sound_row, "focus", b->ctrl_focus == 1);
-    set_class_flag(b->bt_tile, "focus", b->ctrl_focus == 2);
-    set_class_flag(b->ts_tile, "focus", b->ctrl_focus == 3);
-    set_class_flag(b->quick_audio, "active", b->deck_open && b->deck_tab == 1 && b->ctrl_focus == 1);
-    set_class_flag(b->quick_bt, "active", b->deck_open && b->deck_tab == 1 && b->ctrl_focus == 2);
-    set_class_flag(b->quick_ts, "active", b->deck_open && b->deck_tab == 1 && b->ctrl_focus == 3);
+    set_class_flag(b->quick_audio, "active", b->deck_open && b->deck_tab == 2);
+    set_class_flag(b->quick_bt, "active", b->deck_open && b->deck_tab == 3);
+    set_class_flag(b->quick_ts, "active", b->deck_open && b->deck_tab == 4);
 }
 
-void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess, int ctrl_focus) {
+void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess) {
     Bshell *b = (Bshell *)handle;
     if (b == NULL) return;
     int tab = deck_tab;
     if (tab < 0) tab = 0;
-    if (tab > 1) tab = 1;
-    int focus = deck_open ? ctrl_focus : 0;
-    if (focus < 0) focus = 0;
-    if (focus > 3) focus = 3;
+    if (tab > 4) tab = 4;
     int was_open = b->deck_open;
-    int changed = (deck_open != b->deck_open) || (deck_open && (tab != b->deck_tab || focus != b->ctrl_focus));
-    b->ctrl_focus = focus;
+    int changed = (deck_open != b->deck_open) || (deck_open && tab != b->deck_tab);
     if (changed) {
         b->deck_open = deck_open ? 1 : 0;
         b->deck_tab = tab;
         if (deck_open) {
             if (!was_open && tab == 0) calendar_reset(b);
-            const char *names[2] = { "calendar", "controls" };
+            const char *names[5] = { "calendar", "controls", "audio", "bluetooth", "tailscale" };
+            const int widths[5] = { 420, 420, 300, 300, 300 };
             if (b->deck_stack != NULL) gtk_stack_set_visible_child_name(GTK_STACK(b->deck_stack), names[tab]);
+            if (b->deck_wrap != NULL) gtk_widget_set_size_request(b->deck_wrap, widths[tab], -1);
             if (b->deck_window != NULL) {
                 gtk_layer_set_keyboard_mode(GTK_WINDOW(b->deck_window), GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
                 gtk_widget_set_visible(b->deck_window, TRUE);
@@ -2249,7 +2351,7 @@ void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess, int ctr
         set_class_flag(b->clock_slash_label, "on-accent", b->deck_open && tab == 0);
         set_class_flag(b->clock_time_label, "on-accent", b->deck_open && tab == 0);
     }
-    apply_ctrl_focus(b);
+    apply_quick_active(b);
     if (sess != b->sess_open) {
         b->sess_open = sess ? 1 : 0;
         if (b->sess_window != NULL) {
@@ -2325,17 +2427,24 @@ void bsh_set_audio(void *handle, int volume, int muted, int mic_muted) {
     if (b->audio_have_last && volume == b->audio_last_volume && muted == b->audio_last_muted && mic_muted == b->audio_last_mic_muted) return;
     b->updating = 1;
     if (b->vol_scale != NULL) gtk_range_set_value(GTK_RANGE(b->vol_scale), (double)volume);
+    if (b->slim_vol_scale != NULL) gtk_range_set_value(GTK_RANGE(b->slim_vol_scale), (double)volume);
     b->updating = 0;
     const char *glyph = (muted || volume <= 0) ? "󰖁" : (volume < 34 ? "󰕿" : (volume < 67 ? "󰖀" : "󰕾"));
-    gtk_label_set_text(GTK_LABEL(b->vol_icon), glyph);
+    if (b->vol_icon != NULL) gtk_label_set_text(GTK_LABEL(b->vol_icon), glyph);
+    if (b->slim_vol_icon != NULL) gtk_label_set_text(GTK_LABEL(b->slim_vol_icon), glyph);
     char pct[16];
     snprintf(pct, sizeof pct, "%d%%", volume);
-    gtk_label_set_text(GTK_LABEL(b->vol_pct), pct);
-    gtk_label_set_text(GTK_LABEL(b->mic_icon), mic_muted ? "󰍭" : "󰍬");
-    gtk_label_set_text(GTK_LABEL(b->mic_status), mic_muted ? "Muted" : "On");
+    if (b->vol_pct != NULL) gtk_label_set_text(GTK_LABEL(b->vol_pct), pct);
+    if (b->slim_vol_pct != NULL) gtk_label_set_text(GTK_LABEL(b->slim_vol_pct), pct);
+    if (b->mic_icon != NULL) gtk_label_set_text(GTK_LABEL(b->mic_icon), mic_muted ? "󰍭" : "󰍬");
+    if (b->mic_status != NULL) gtk_label_set_text(GTK_LABEL(b->mic_status), mic_muted ? "Muted" : "On");
+    if (b->slim_mic_icon != NULL) gtk_label_set_text(GTK_LABEL(b->slim_mic_icon), mic_muted ? "󰍭" : "󰍬");
+    if (b->slim_mic_status != NULL) gtk_label_set_text(GTK_LABEL(b->slim_mic_status), mic_muted ? "Muted" : "On");
     set_class_flag(b->mic_tile, "tile-on", !mic_muted);
     set_class_flag(b->mic_tile, "tile-alert", mic_muted);
     set_class_flag(b->mic_icon, "alert-icon", mic_muted);
+    set_class_flag(b->slim_mic_icon, "alert-icon", mic_muted);
+    set_class_flag(b->slim_mic_btn, "alert-row", mic_muted);
     if (b->quick_audio != NULL) {
         GtkWidget *ic = gtk_button_get_child(GTK_BUTTON(b->quick_audio));
         if (ic != NULL && GTK_IS_LABEL(ic)) gtk_label_set_text(GTK_LABEL(ic), glyph);
@@ -2367,9 +2476,12 @@ void bsh_set_audio(void *handle, int volume, int muted, int mic_muted) {
 void bsh_set_bluetooth(void *handle, int exists, int on, const unsigned char *text, size_t text_len) {
     Bshell *b = (Bshell *)handle;
     if (b == NULL) return;
-    gtk_label_set_text(GTK_LABEL(b->bt_icon), (exists && on) ? "󰂯" : "󰂲");
+    if (b->bt_icon != NULL) gtk_label_set_text(GTK_LABEL(b->bt_icon), (exists && on) ? "󰂯" : "󰂲");
     set_label_bytes(b->bt_status, text, text_len);
     set_class_flag(b->bt_tile, "tile-on", exists && on);
+    if (b->slim_bt_icon != NULL) gtk_label_set_text(GTK_LABEL(b->slim_bt_icon), (exists && on) ? "󰂯" : "󰂲");
+    set_label_bytes(b->slim_bt_status, text, text_len);
+    set_class_flag(b->slim_bt_tile, "tile-on", exists && on);
     if (b->quick_bt != NULL) {
         GtkWidget *ic = gtk_button_get_child(GTK_BUTTON(b->quick_bt));
         if (ic != NULL && GTK_IS_LABEL(ic)) gtk_label_set_text(GTK_LABEL(ic), (exists && on) ? "󰂯" : "󰂲");
@@ -2405,6 +2517,16 @@ void bsh_set_tailscale(void *handle, int ready, int up, int state, const unsigne
     else if (state == 2) gtk_widget_add_css_class(b->ts_dot, "dot-warn");
     else gtk_widget_add_css_class(b->ts_dot, "dot-muted");
     if (!ready) gtk_widget_add_css_class(b->ts_dot, "dot-muted");
+    if (b->slim_ts_status != NULL) set_label_bytes(b->slim_ts_status, text, text_len);
+    if (b->slim_ts_dot != NULL) {
+        gtk_widget_remove_css_class(b->slim_ts_dot, "dot-up");
+        gtk_widget_remove_css_class(b->slim_ts_dot, "dot-warn");
+        gtk_widget_remove_css_class(b->slim_ts_dot, "dot-muted");
+        if (state == 1) gtk_widget_add_css_class(b->slim_ts_dot, "dot-up");
+        else if (state == 2) gtk_widget_add_css_class(b->slim_ts_dot, "dot-warn");
+        else gtk_widget_add_css_class(b->slim_ts_dot, "dot-muted");
+        if (!ready) gtk_widget_add_css_class(b->slim_ts_dot, "dot-muted");
+    }
     if (b->quick_ts != NULL) {
         int up_now = ready && up && state == 1;
         set_class_flag(b->quick_ts, "on", up_now);

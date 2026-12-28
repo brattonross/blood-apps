@@ -49,7 +49,6 @@ pub struct PanelState {
     pub deck_open: bool = false,
     pub deck_tab: u32 = 0u32,
     pub session: bool = false,
-    pub ctrl_focus: u32 = 0u32,
 }
 
 @derive(Copy)

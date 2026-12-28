@@ -37,7 +37,7 @@ priv extern service BShellShim {
     fn set_submap(handle: std.ffi.MutPtr<u8>, submap: [u8]) = "bsh_set_submap";
     fn set_clock(handle: std.ffi.MutPtr<u8>, clock: [u8], date_header: [u8]) = "bsh_set_clock";
     fn set_battery(handle: std.ffi.MutPtr<u8>, visible: i32, icon: [u8], text: [u8]) = "bsh_set_battery";
-    fn set_panels(handle: std.ffi.MutPtr<u8>, deck_open: i32, deck_tab: i32, session: i32, ctrl_focus: i32) = "bsh_set_panels";
+    fn set_panels(handle: std.ffi.MutPtr<u8>, deck_open: i32, deck_tab: i32, session: i32) = "bsh_set_panels";
     fn set_weather(handle: std.ffi.MutPtr<u8>, icon: [u8], temp: [u8], desc: [u8], high: [u8], low: [u8], rain: [u8], sunrise: [u8], sunset: [u8], daylight: [u8]) = "bsh_set_weather";
     fn set_audio(handle: std.ffi.MutPtr<u8>, volume: i32, muted: i32, mic_muted: i32) = "bsh_set_audio";
     fn set_bluetooth(handle: std.ffi.MutPtr<u8>, exists: i32, on: i32, text: [u8]) = "bsh_set_bluetooth";
@@ -399,58 +399,44 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
     } else if action == 2i64 {
         st.panels.deck_open = false
         st.panels.session = false
-        st.panels.ctrl_focus = 0u32
     } else if action == 3i64 {
         if st.panels.deck_open && st.panels.deck_tab == 0u32 {
             st.panels.deck_open = false
-            st.panels.ctrl_focus = 0u32
         } else {
             st.panels.deck_open = true
             st.panels.deck_tab = 0u32
-            st.panels.ctrl_focus = 0u32
             st.panels.session = false
         }
     } else if action == 4i64 {
         st.panels.deck_open = true
         st.panels.deck_tab = 0u32
-        st.panels.ctrl_focus = 0u32
         st.panels.session = false
     } else if action == 5i64 {
-        if st.panels.deck_open && st.panels.deck_tab == 0u32 {
-            st.panels.deck_open = false
-            st.panels.ctrl_focus = 0u32
-        }
+        if st.panels.deck_open && st.panels.deck_tab == 0u32 { st.panels.deck_open = false }
     } else if action == 6i64 {
-        let focus: u32 = if value > 0i32 { value.to_u32() } else { 0u32 }
-        if st.panels.deck_open && st.panels.deck_tab == 1u32 && (focus == 0u32 || st.panels.ctrl_focus == focus) {
+        let page: u32 = if value == 1i32 { 2u32 } else if value == 2i32 { 3u32 } else if value == 3i32 { 4u32 } else { 1u32 }
+        if st.panels.deck_open && st.panels.deck_tab == page {
             st.panels.deck_open = false
-            st.panels.ctrl_focus = 0u32
         } else {
             st.panels.deck_open = true
-            st.panels.deck_tab = 1u32
-            st.panels.ctrl_focus = focus
+            st.panels.deck_tab = page
             st.panels.session = false
         }
     } else if action == 7i64 {
+        let page: u32 = if value == 1i32 { 2u32 } else if value == 2i32 { 3u32 } else if value == 3i32 { 4u32 } else { 1u32 }
         st.panels.deck_open = true
-        st.panels.deck_tab = 1u32
-        st.panels.ctrl_focus = if value > 0i32 { value.to_u32() } else { 0u32 }
+        st.panels.deck_tab = page
         st.panels.session = false
     } else if action == 8i64 {
-        if st.panels.deck_open && st.panels.deck_tab == 1u32 {
-            st.panels.deck_open = false
-            st.panels.ctrl_focus = 0u32
-        }
+        if st.panels.deck_open && st.panels.deck_tab != 0u32 { st.panels.deck_open = false }
     } else if action == 9i64 {
         if st.panels.session { st.panels.session = false } else {
             st.panels.session = true
             st.panels.deck_open = false
-            st.panels.ctrl_focus = 0u32
         }
     } else if action == 10i64 {
         st.panels.session = true
         st.panels.deck_open = false
-        st.panels.ctrl_focus = 0u32
     } else if action == 11i64 {
         st.panels.session = false
     } else if action == 12i64 {
@@ -478,12 +464,10 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
         st.panels.session = false
     } else if action == 21i64 {
         st.panels.deck_open = true
-        st.panels.deck_tab = if value >= 1i32 { 1u32 } else { 0u32 }
-        st.panels.ctrl_focus = 0u32
+        st.panels.deck_tab = if value <= 0i32 { 0u32 } else if value >= 4i32 { 4u32 } else { value.to_u32() }
         st.panels.session = false
     } else if action == 22i64 {
         st.panels.deck_open = false
-        st.panels.ctrl_focus = 0u32
     } else if action == 23i64 {
         update_hypr(handle)
     }
@@ -585,7 +569,7 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
     update_media(mut st)
     update_system(handle, mut st)
     trigger_weather_fetch(st)
-    BShellShim.set_panels(handle, 0i32, 0i32, 0i32, 0i32)
+    BShellShim.set_panels(handle, 0i32, 0i32, 0i32)
 
     let start: u64 = std.perf.now_ns()
     let limit_ns: u64 = o.seconds * 1_000_000_000u64
@@ -623,8 +607,7 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
         BShellShim.set_panels(handle,
             if st.panels.deck_open { 1i32 } else { 0i32 },
             if st.panels.deck_open { st.panels.deck_tab.to_i32() } else { 0i32 },
-            if st.panels.session { 1i32 } else { 0i32 },
-            if st.panels.deck_open { st.panels.ctrl_focus.to_i32() } else { 0i32 })
+            if st.panels.session { 1i32 } else { 0i32 })
         if BShellShim.pump(handle) == 0i32 {
             running = false
             break
