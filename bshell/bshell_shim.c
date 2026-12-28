@@ -384,9 +384,6 @@ static void build_css(Bshell *b) {
         BshColor veil = mix_color(b->bg, (BshColor){ 0, 0, 0 }, 0.35);
         g_string_append_printf(css, ".session-bg { background-color: rgba(%d,%d,%d,0.56); }\n", veil.r, veil.g, veil.b);
     }
-    g_string_append_printf(css, "tooltip, tooltip.background { background-color: rgba(%d,%d,%d,0.94); border: 1px solid rgba(%d,%d,%d,0.55); border-radius: 6px; padding: 4px 7px; box-shadow: none; }\n",
-        b->bg.r, b->bg.g, b->bg.b, b->border.r, b->border.g, b->border.b);
-    g_string_append_printf(css, "tooltip label { color: #%02x%02x%02x; font-family: \"OpenMono\"; font-size: 11px; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".card-shell { border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,0.42), 0 0 22px rgba(%d,%d,%d,0.10); }\n",
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append(css, ".bar { background: none; border: none; box-shadow: none; padding-left: 16px; padding-right: 16px; }\n");
@@ -950,11 +947,6 @@ static void ws_update_hover(Bshell *b, double x) {
     int id = ws_id_at_x(b, x);
     if (id == b->ws_hover) return;
     b->ws_hover = id;
-    if (id > 0 && b->ws_canvas != NULL) {
-        char tip[40];
-        snprintf(tip, sizeof tip, "Workspace %d", id);
-        gtk_widget_set_tooltip_text(b->ws_canvas, tip);
-    }
     if (b->ws_canvas != NULL) gtk_widget_queue_draw(b->ws_canvas);
 }
 
@@ -1469,7 +1461,6 @@ static GtkWidget *build_calendar_page(Bshell *b) {
     gtk_box_append(GTK_BOX(date_row), b->cal_date_label);
     GtkWidget *refresh = make_icon_button("󰑐", "icon-btn", b, EV_WEATHER_REFRESH, 0);
     gtk_widget_set_valign(refresh, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(refresh, "Refresh weather");
     gtk_box_append(GTK_BOX(date_row), refresh);
     gtk_box_append(GTK_BOX(page), date_row);
     GtkWidget *wbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
@@ -1815,11 +1806,6 @@ static void update_volume_widgets(Bshell *b) {
     if (b->vol_pct != NULL) gtk_label_set_text(GTK_LABEL(b->vol_pct), pct);
     if (b->vol_ctl_icon != NULL) gtk_label_set_text(GTK_LABEL(b->vol_ctl_icon), glyph);
     if (b->vol_ctl_pct != NULL) gtk_label_set_text(GTK_LABEL(b->vol_ctl_pct), pct);
-    if (b->vol_ctl != NULL) {
-        char tip[80];
-        snprintf(tip, sizeof tip, "Volume %d%%%s", volume, muted ? " · muted" : "");
-        gtk_widget_set_tooltip_text(b->vol_ctl, tip);
-    }
 }
 
 static gboolean on_volume_scroll(GtkEventControllerScroll *ctrl, double dx, double dy, gpointer data) {
@@ -1909,7 +1895,6 @@ static void build_bar(Bshell *b) {
     gtk_widget_set_size_request(b->ws_canvas, 80, (int)WS_CANVAS_H);
     gtk_widget_set_valign(b->ws_canvas, GTK_ALIGN_CENTER);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(b->ws_canvas), draw_ws_canvas_cb, b, NULL);
-    gtk_widget_set_tooltip_text(b->ws_canvas, "Switch workspace");
     gtk_widget_set_cursor_from_name(b->ws_canvas, "pointer");
     GtkGesture *ws_click = gtk_gesture_click_new();
     g_signal_connect(ws_click, "pressed", G_CALLBACK(ws_on_pressed), b);
@@ -1965,7 +1950,6 @@ static void build_bar(Bshell *b) {
     attach_action(b->clock_btn, b, EV_CAL_TOGGLE, 0);
     g_signal_connect(b->clock_btn, "clicked", G_CALLBACK(on_button_action), NULL);
     set_pointer_cursor(b->clock_btn);
-    gtk_widget_set_tooltip_text(b->clock_btn, "Calendar · weather");
     b->vol_ctl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(b->vol_ctl, "vol-ctl");
     gtk_widget_set_valign(b->vol_ctl, GTK_ALIGN_CENTER);
@@ -1975,7 +1959,6 @@ static void build_bar(Bshell *b) {
     gtk_widget_set_valign(b->vol_ctl_pct, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(b->vol_ctl), b->vol_ctl_icon);
     gtk_box_append(GTK_BOX(b->vol_ctl), b->vol_ctl_pct);
-    gtk_widget_set_tooltip_text(b->vol_ctl, "Volume");
     GtkEventController *vscroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     g_signal_connect(vscroll, "scroll", G_CALLBACK(on_volume_scroll), b);
     gtk_event_controller_set_propagation_phase(vscroll, GTK_PHASE_CAPTURE);
@@ -1985,7 +1968,6 @@ static void build_bar(Bshell *b) {
     gtk_widget_set_size_request(b->ts_indicator, 24, 26);
     gtk_widget_set_valign(b->ts_indicator, GTK_ALIGN_CENTER);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(b->ts_indicator), draw_tailscale_cb, b, NULL);
-    gtk_widget_set_tooltip_text(b->ts_indicator, "Tailscale");
     gtk_box_append(GTK_BOX(cluster), b->ts_indicator);
     b->sky_arc = gtk_drawing_area_new();
     gtk_widget_add_css_class(b->sky_arc, "sky-arc");
@@ -2125,12 +2107,7 @@ void bsh_set_theme(void *handle, const unsigned char *theme, size_t theme_len) {
     if (b->pulse < 0.0) b->pulse = 0.0;
     if (b->pulse > 1.0) b->pulse = 1.0;
     b->bar_fill = mix_color(b->bg, b->fg, 0.05);
-    if (b->sky_arc != NULL) {
-        gtk_widget_queue_draw(b->sky_arc);
-        char tip[160];
-        snprintf(tip, sizeof tip, "sky · sun %+.0f° · warmth %+.2f", b->sky_elevation, b->sky_warmth);
-        gtk_widget_set_tooltip_text(b->sky_arc, tip);
-    }
+    if (b->sky_arc != NULL) gtk_widget_queue_draw(b->sky_arc);
     free(b->cal_date_source);
     b->cal_date_source = strdup("");
     build_css(b);
@@ -2393,19 +2370,14 @@ void bsh_set_wifi(void *handle, int exists, int on, const unsigned char *text, s
 }
 
 void bsh_set_tailscale(void *handle, int ready, int up, int state, const unsigned char *text, size_t text_len) {
+    (void)text;
+    (void)text_len;
     Bshell *b = (Bshell *)handle;
     if (b == NULL) return;
     b->ts_ready = ready ? 1 : 0;
     b->ts_up = up ? 1 : 0;
     b->ts_state = state;
-    if (b->ts_indicator != NULL) {
-        char *t = dup_slice(text, text_len);
-        char tip[180];
-        snprintf(tip, sizeof tip, "Tailscale · %s", (t != NULL && t[0] != '\0') ? t : "Unavailable");
-        free(t);
-        gtk_widget_set_tooltip_text(b->ts_indicator, tip);
-        gtk_widget_queue_draw(b->ts_indicator);
-    }
+    if (b->ts_indicator != NULL) gtk_widget_queue_draw(b->ts_indicator);
 }
 
 static void bsh_push_sys_hist(Bshell *b, int idx, const unsigned char *raw, size_t len) {
