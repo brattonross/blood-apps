@@ -1817,7 +1817,7 @@ static void update_volume_widgets(Bshell *b) {
     if (b->vol_ctl_pct != NULL) gtk_label_set_text(GTK_LABEL(b->vol_ctl_pct), pct);
     if (b->vol_ctl != NULL) {
         char tip[80];
-        snprintf(tip, sizeof tip, "Volume %d%%%s · scroll to adjust", volume, muted ? " · muted" : "");
+        snprintf(tip, sizeof tip, "Volume %d%%%s", volume, muted ? " · muted" : "");
         gtk_widget_set_tooltip_text(b->vol_ctl, tip);
     }
 }
@@ -1976,7 +1976,7 @@ static void build_bar(Bshell *b) {
     gtk_widget_set_valign(b->vol_ctl_pct, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(b->vol_ctl), b->vol_ctl_icon);
     gtk_box_append(GTK_BOX(b->vol_ctl), b->vol_ctl_pct);
-    gtk_widget_set_tooltip_text(b->vol_ctl, "Volume · scroll to adjust");
+    gtk_widget_set_tooltip_text(b->vol_ctl, "Volume");
     GtkEventController *vscroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     g_signal_connect(vscroll, "scroll", G_CALLBACK(on_volume_scroll), b);
     gtk_event_controller_set_propagation_phase(vscroll, GTK_PHASE_CAPTURE);
