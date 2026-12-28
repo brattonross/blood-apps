@@ -424,7 +424,7 @@ priv fn build_attunement(ctx_in: Context, music: bool, mood: Mood, hour: u64, da
     if music && !(ctx is .Listening | .Gaming) {
         a.sound_gain = a.sound_gain * 0.45
     }
-    let seed: u64 = ((day % 100000u64) * 131u64 + context_index(ctx) * 977u64 + mood_index(mood) * 37u64 + 17u64) % 999983u64
+    let seed: u64 = ((day % 100000u64) * 131u64 + 17u64) % 999983u64
     a.seed = if seed == 0u64 { 17u64 } else { seed }
     a.day = day
     a.updated_ms = now_ms

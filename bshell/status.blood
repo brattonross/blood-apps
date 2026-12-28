@@ -244,20 +244,6 @@ pub fn parse_workspace_id(text: str) -> u64 {
     }
 }
 
-pub fn parse_workspace_windows(text: str) -> u64 {
-    for line in text.lines() {
-        let t: str = line.trim()
-        if t.starts_with("windows:") {
-            let raw: str = t[8..t.len()].trim().clone()
-            return try { std.num.parse_u64(raw)? } catch {
-                std.Malformed { .. } => 0u64,
-                std.Overflow { .. } => 0u64,
-            }
-        }
-    }
-    0u64
-}
-
 pub fn parse_workspace_mask(text: str) -> str {
     let mask: Vec<u8> = Vec.with_capacity(10u64)
     for _ in 0..10u64 { mask.push('0') }

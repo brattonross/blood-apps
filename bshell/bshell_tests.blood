@@ -42,9 +42,6 @@ test "palette and workspace status parsing" {
     assert palette_theme_text(pal).contains("accent=#f9a959")
     let ws: str = "workspace 1 (1) on monitor HDMI-A-1:\n\twindows: 4\n\nworkspace 2 (2) on monitor HDMI-A-1:\n\twindows: 1\n\nworkspace 4 (4) on monitor HDMI-A-1:\n\twindows: 0\n\n"
     assert parse_workspace_mask(ws) == "1100000000"
-    assert parse_workspace_windows("workspace 3 (3) on monitor HDMI-A-1:\n\tmonitorID: 0\n\twindows: 0\n") == 0u64
-    assert parse_workspace_windows("workspace 1 (1) on monitor HDMI-A-1:\n\twindows: 3\n") == 3u64
-    assert parse_workspace_windows("nope") == 0u64
 }
 
 test "weather, tailscale, bluetooth, wifi and media parsing" {

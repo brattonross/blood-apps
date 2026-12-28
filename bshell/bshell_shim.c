@@ -133,16 +133,6 @@ typedef struct {
     int audio_last_volume;
     int audio_last_muted;
     int audio_last_mic_muted;
-    GtkWidget *placard_window;
-    GtkWidget *placard_bg;
-    GtkWidget *placard_kicker;
-    GtkWidget *placard_title;
-    GtkWidget *placard_sub;
-    GtkWidget *placard_meta;
-    int ws_windows;
-    int ws_windows_known;
-    int placard_shown;
-    int placard_hide;
     GtkWidget *sess_window;
     GtkWidget *sess_card;
     GtkWidget *sess_buttons[5];
@@ -216,8 +206,6 @@ static const char *DEFAULT_ICON_FONT = "OpenMono Nerd 18";
 
 static void start_hypr_watcher(Bshell *b);
 static void apply_workspace_state(Bshell *b);
-static void apply_placard(Bshell *b);
-static void refresh_placard_text(Bshell *b);
 static GtkWidget *make_label(const char *text, const char *cls);
 
 static void set_err(char *err, size_t cap, const char *msg) {
@@ -418,14 +406,6 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, "button:hover { background-color: rgba(%d,%d,%d,0.20); border-radius: 3px; }\n",
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".slash { font-family: \"Anton\"; font-size: 17px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".place-kicker { font-family: \"Anton\"; font-size: 12px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".place-title { font-family: \"Anton\"; font-size: 40px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".place-sub { font-family: \"OpenMono Kinky\"; font-size: 13px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
-    g_string_append_printf(css, ".place-key { background-color: rgba(%d,%d,%d,0.14); border: 1px solid rgba(%d,%d,%d,0.34); border-radius: 5px; padding: 3px 7px; }\n",
-        b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".place-key-text { font-family: \"OpenMono\"; font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".place-hint { font-family: \"OpenMono\"; font-size: 10px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
-    g_string_append_printf(css, ".place-meta { font-family: \"OpenMono\"; font-size: 10px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".submap { background-color: #%02x%02x%02x; color: #%02x%02x%02x; border-radius: 2px; padding: 2px 8px; font-family: \"Anton\"; font-size: 13px; }\n",
         b->fg.r, b->fg.g, b->fg.b, b->bg.r, b->bg.g, b->bg.b);
     g_string_append_printf(css, ".battery { color: #%02x%02x%02x; font-size: 11px; }\n", b->muted.r, b->muted.g, b->muted.b);
@@ -1163,208 +1143,6 @@ static void draw_card_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int he
     cairo_set_source_rgba(cr, card_border.r / 255.0, card_border.g / 255.0, card_border.b / 255.0, 0.58);
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
-}
-
-static void draw_placard_bg_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
-    (void)area;
-    Bshell *b = (Bshell *)user_data;
-    if (b == NULL) return;
-    double w = (double)width;
-    double h = (double)height;
-    int dark = bsh_is_dark(b);
-    BshColor card_top = mix_color(b->surface, b->accent, 0.09);
-    BshColor card_bottom = mix_color(b->surface, b->bg, 0.46);
-    BshColor card_border = mix_color(b->border, b->accent, 0.38);
-    BshColor hi = mix_color(b->accent, b->fg, 0.30);
-    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0);
-    cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, h);
-    cairo_pattern_add_color_stop_rgba(pat, 0.0, card_top.r / 255.0, card_top.g / 255.0, card_top.b / 255.0, dark ? 0.84 : 0.88);
-    cairo_pattern_add_color_stop_rgba(pat, 1.0, card_bottom.r / 255.0, card_bottom.g / 255.0, card_bottom.b / 255.0, dark ? 0.72 : 0.78);
-    cairo_set_source(cr, pat);
-    cairo_fill(cr);
-    cairo_pattern_destroy(pat);
-    cairo_save(cr);
-    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0);
-    cairo_clip(cr);
-    double cx = w - 118.0;
-    double cy = h * 0.5;
-    cairo_pattern_t *glow = cairo_pattern_create_radial(cx, cy, 8.0, cx, cy, 170.0);
-    cairo_pattern_add_color_stop_rgba(glow, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.20);
-    cairo_pattern_add_color_stop_rgba(glow, 0.55, hi.r / 255.0, hi.g / 255.0, hi.b / 255.0, 0.07);
-    cairo_pattern_add_color_stop_rgba(glow, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
-    cairo_set_source(cr, glow);
-    cairo_rectangle(cr, w * 0.56, 0.0, w * 0.44, h);
-    cairo_fill(cr);
-    cairo_pattern_destroy(glow);
-    double t = b->seed * 1.7 + (double)b->energy * 2.0;
-    bsh_glint(b, cr, 0.0, 0.0, w, h, t, 0.045);
-    bsh_grain(cr, 0.0, 0.0, w, h, 917u + (unsigned int)(width * 5 + height), width * height / 190 + 40, dark ? 0.04 : 0.028);
-    double r = 70.0;
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_pattern_t *brush = cairo_pattern_create_linear(cx - r, cy - r, cx + r, cy + r);
-    cairo_pattern_add_color_stop_rgba(brush, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.88);
-    cairo_pattern_add_color_stop_rgba(brush, 1.0, hi.r / 255.0, hi.g / 255.0, hi.b / 255.0, 0.92);
-    cairo_set_source(cr, brush);
-    cairo_set_line_width(cr, 8.5);
-    cairo_arc(cr, cx, cy, r, 4.42, 10.05);
-    cairo_stroke(cr);
-    cairo_set_source_rgba(cr, hi.r / 255.0, hi.g / 255.0, hi.b / 255.0, 0.32);
-    cairo_set_line_width(cr, 3.4);
-    cairo_arc(cr, cx, cy, r - 7.5, 4.75, 9.55);
-    cairo_stroke(cr);
-    cairo_pattern_destroy(brush);
-    BshColor dot = mix_color(hi, (BshColor){ 255, 255, 255 }, 0.18);
-    double da = 10.32;
-    cairo_set_source_rgba(cr, dot.r / 255.0, dot.g / 255.0, dot.b / 255.0, 0.95);
-    cairo_arc(cr, cx + r * cos(da), cy + r * sin(da), 4.4, 0.0, 2.0 * BSH_PI);
-    cairo_fill(cr);
-    cairo_pattern_t *topline = cairo_pattern_create_linear(0.0, 0.0, w, 0.0);
-    double ta = b->attune_on ? 0.72 : 0.36;
-    cairo_pattern_add_color_stop_rgba(topline, 0.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
-    cairo_pattern_add_color_stop_rgba(topline, 0.16, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta * 0.5);
-    cairo_pattern_add_color_stop_rgba(topline, 0.5, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta);
-    cairo_pattern_add_color_stop_rgba(topline, 0.84, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, ta * 0.5);
-    cairo_pattern_add_color_stop_rgba(topline, 1.0, b->accent.r / 255.0, b->accent.g / 255.0, b->accent.b / 255.0, 0.0);
-    cairo_set_source(cr, topline);
-    cairo_rectangle(cr, 0.0, 0.5, w, 1.5);
-    cairo_fill(cr);
-    cairo_pattern_destroy(topline);
-    cairo_restore(cr);
-    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0);
-    cairo_set_source_rgba(cr, card_border.r / 255.0, card_border.g / 255.0, card_border.b / 255.0, 0.62);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
-}
-
-static void refresh_placard_text(Bshell *b) {
-    if (b == NULL || b->placard_title == NULL) return;
-    static const char *titles[6] = {
-        "QUIET FRAME", "OPEN WATER", "CLEAN PAGE",
-        "ROOM TO THINK", "SOFT STATIC", "NOTHING HERE"
-    };
-    static const char *subs[6] = {
-        "A blank workspace, warm and waiting.",
-        "Every good thing starts empty.",
-        "The ink is still. Begin whenever.",
-        "A little space for the next idea.",
-        "No windows, no noise. Just calm.",
-        "Ready when you are."
-    };
-    double sd = fabs(b->seed);
-    int idx = ((int)(sd + 0.5)) % 6;
-    if (idx < 0) idx += 6;
-    gtk_label_set_text(GTK_LABEL(b->placard_title), titles[idx]);
-    gtk_label_set_text(GTK_LABEL(b->placard_sub), subs[idx]);
-    if (b->placard_meta != NULL) {
-        const char *phase = "daylight";
-        if (b->sky_elevation < -6.0) phase = "night sky";
-        else if (b->sky_elevation < 4.0) phase = "twilight";
-        else if (b->sky_elevation < 14.0) phase = "golden hour";
-        else if (b->sky_elevation < 38.0) phase = "low sun";
-        char meta[160];
-        snprintf(meta, sizeof meta, "%s · mood %s", phase, b->mood);
-        gtk_label_set_text(GTK_LABEL(b->placard_meta), meta);
-    }
-    if (b->placard_bg != NULL) gtk_widget_queue_draw(b->placard_bg);
-}
-
-static void apply_placard(Bshell *b) {
-    if (b == NULL || b->placard_window == NULL) return;
-    int show = b->ws_windows_known && b->ws_windows == 0 && !b->deck_open && !b->sess_open && !b->placard_hide;
-    if (show == b->placard_shown) return;
-    b->placard_shown = show;
-    if (show) {
-        refresh_placard_text(b);
-        gtk_widget_set_visible(b->placard_window, TRUE);
-        gtk_window_present(GTK_WINDOW(b->placard_window));
-    } else {
-        gtk_widget_set_visible(b->placard_window, FALSE);
-    }
-}
-
-static void build_placard(Bshell *b) {
-    GtkWidget *win = gtk_window_new();
-    if (win == NULL) return;
-    gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
-    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
-    gtk_window_set_default_size(GTK_WINDOW(win), 640, 320);
-    gtk_layer_init_for_window(GTK_WINDOW(win));
-    gtk_layer_set_namespace(GTK_WINDOW(win), "bshell-placard");
-    gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_TOP);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
-    gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, (b->monitor_height - 320) / 2);
-    gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, (b->monitor_width - 640) / 2);
-    gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
-    gtk_layer_set_keyboard_mode(GTK_WINDOW(win), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
-    GdkDisplay *display = gdk_display_get_default();
-    if (display != NULL) {
-        GListModel *mons = gdk_display_get_monitors(display);
-        if (mons != NULL && g_list_model_get_n_items(mons) > 0u) {
-            GdkMonitor *mon = (GdkMonitor *)g_list_model_get_item(mons, 0);
-            if (mon != NULL) {
-                gtk_layer_set_monitor(GTK_WINDOW(win), mon);
-                g_object_unref(mon);
-            }
-        }
-    }
-    GtkWidget *overlay = gtk_overlay_new();
-    GtkWidget *bg = gtk_drawing_area_new();
-    gtk_widget_set_hexpand(bg, TRUE);
-    gtk_widget_set_vexpand(bg, TRUE);
-    gtk_widget_set_can_target(bg, FALSE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(bg), draw_placard_bg_cb, b, NULL);
-    gtk_overlay_set_child(GTK_OVERLAY(overlay), bg);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_margin_start(box, 34);
-    gtk_widget_set_margin_end(box, 238);
-    gtk_widget_set_margin_top(box, 28);
-    gtk_widget_set_margin_bottom(box, 26);
-    gtk_widget_set_halign(box, GTK_ALIGN_FILL);
-    gtk_widget_set_valign(box, GTK_ALIGN_FILL);
-    b->placard_kicker = make_label("// QUIET WATER", "place-kicker");
-    gtk_box_append(GTK_BOX(box), b->placard_kicker);
-    b->placard_title = make_label("QUIET FRAME", "place-title");
-    gtk_label_set_wrap(GTK_LABEL(b->placard_title), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(b->placard_title), 16);
-    gtk_box_append(GTK_BOX(box), b->placard_title);
-    b->placard_sub = make_label("A blank workspace, warm and waiting.", "place-sub");
-    gtk_label_set_wrap(GTK_LABEL(b->placard_sub), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(b->placard_sub), 42);
-    gtk_box_append(GTK_BOX(box), b->placard_sub);
-    GtkWidget *space = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_vexpand(space, TRUE);
-    gtk_box_append(GTK_BOX(box), space);
-    GtkWidget *hints = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_widget_set_valign(hints, GTK_ALIGN_END);
-    static const char *keys[3] = { "SUPER R", "SUPER Q", "SUPER SHIFT O" };
-    static const char *labels[3] = { "launch", "terminal", "mood" };
-    for (int i = 0; i < 3; i++) {
-        GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-        gtk_widget_set_valign(h, GTK_ALIGN_CENTER);
-        GtkWidget *cap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        gtk_widget_add_css_class(cap, "place-key");
-        GtkWidget *kt = gtk_label_new(keys[i]);
-        gtk_widget_add_css_class(kt, "place-key-text");
-        gtk_box_append(GTK_BOX(cap), kt);
-        gtk_box_append(GTK_BOX(h), cap);
-        GtkWidget *hl = gtk_label_new(labels[i]);
-        gtk_widget_add_css_class(hl, "place-hint");
-        gtk_widget_set_valign(hl, GTK_ALIGN_CENTER);
-        gtk_box_append(GTK_BOX(h), hl);
-        gtk_box_append(GTK_BOX(hints), h);
-    }
-    gtk_box_append(GTK_BOX(box), hints);
-    b->placard_meta = make_label("", "place-meta");
-    gtk_widget_set_margin_top(b->placard_meta, 4);
-    gtk_box_append(GTK_BOX(box), b->placard_meta);
-    gtk_widget_set_can_target(box, FALSE);
-    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), box);
-    gtk_window_set_child(GTK_WINDOW(win), overlay);
-    gtk_widget_set_visible(win, FALSE);
-    b->placard_window = win;
-    b->placard_bg = bg;
-    refresh_placard_text(b);
 }
 
 static void draw_cb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
@@ -2417,7 +2195,6 @@ void *bsh_create(unsigned int height, const unsigned char *font, size_t font_len
     build_bar(b);
     build_deck(b);
     build_session(b);
-    build_placard(b);
     if (b->window == NULL) {
         set_err(err, err_cap, "cannot create GTK window");
         return b;
@@ -2478,8 +2255,6 @@ void bsh_set_theme(void *handle, const unsigned char *theme, size_t theme_len) {
     if (strcmp(b->context, "deep-work") == 0) posture = 1;
     b->posture = posture;
     bsh_update_posture_visibility(b);
-    refresh_placard_text(b);
-    apply_placard(b);
     free(b->cal_date_source);
     b->cal_date_source = strdup("");
     build_css(b);
@@ -2515,8 +2290,6 @@ void bsh_set_active_workspace(void *handle, int active) {
     if (b == NULL || active < 1 || active > 10) return;
     if (active != b->ws_active) {
         b->ws_active = active;
-        b->ws_windows_known = 0;
-        apply_placard(b);
         apply_workspace_state(b);
     }
     b->ws_optimistic_until = g_get_monotonic_time() + 300000;
@@ -2542,16 +2315,6 @@ void bsh_set_workspaces(void *handle, int active, const unsigned char *mask, siz
     b->ws_active = active;
     memcpy(b->ws_mask, next_mask, 11);
     apply_workspace_state(b);
-}
-
-void bsh_set_workspace_windows(void *handle, int windows) {
-    Bshell *b = (Bshell *)handle;
-    if (b == NULL) return;
-    if (windows < 0) windows = 0;
-    b->ws_windows = windows;
-    b->ws_windows_known = 1;
-    b->placard_hide = 0;
-    apply_placard(b);
 }
 
 void bsh_set_submap(void *handle, const unsigned char *submap, size_t submap_len) {
@@ -2636,7 +2399,6 @@ void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess) {
             gtk_widget_set_visible(b->deck_window, FALSE);
             gtk_layer_set_keyboard_mode(GTK_WINDOW(b->deck_window), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
         }
-        apply_placard(b);
         set_class_flag(b->clock_btn, "active", deck_open && tab == 0);
         set_class_flag(b->clock_date_label, "on-accent", deck_open && tab == 0);
         set_class_flag(b->clock_slash_label, "on-accent", deck_open && tab == 0);
@@ -2644,7 +2406,6 @@ void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess) {
     }
     if (sess != b->sess_open) {
         b->sess_open = sess ? 1 : 0;
-        apply_placard(b);
         if (b->sess_window != NULL) {
             if (sess) {
                 reset_session_arm(b);
@@ -2955,7 +2716,6 @@ static gpointer hypr_event_thread(gpointer data) {
                 if (c == '\n') {
                     pending[plen] = '\0';
                     hypr_apply_active_event(b, pending);
-                    if (strncmp(pending, "openwindow>>", strlen("openwindow>>")) == 0) b->placard_hide = 1;
                     if (hypr_event_relevant(pending)) g_atomic_int_set(&b->hypr_dirty, 1);
                     plen = 0;
                 } else if (plen < sizeof(pending) - 1) {
@@ -3024,13 +2784,7 @@ int bsh_pump(void *handle) {
         b->ws_optimistic_until = 0;
         if (act != b->ws_active) {
             b->ws_active = act;
-            b->ws_windows_known = 0;
-            apply_placard(b);
             apply_workspace_state(b);
-        }
-        if (b->placard_hide && b->placard_shown) {
-            b->ws_windows_known = 0;
-            apply_placard(b);
         }
     }
     GMainContext *ctx = g_main_context_default();

@@ -22,6 +22,11 @@ flow through without restarting the surface.
   `SUPER + SHIFT + F`), the surface stops its clock, drops pointer caustics and
   ripples, and only redraws when palette or Attunement state changes. CPU drops
   to essentially zero while frozen.
+- **Zen drift and steady states** — the field runs slow, broad, low-contrast
+  ink flows with a soft caustic veil instead of bright racing contours. Its
+  noise seed is locked for the surface session (and Battune seeds the field by
+  day rather than by context), so context/mood/theme changes only ease colour,
+  energy and pulse; they do not reshuffle the simulation.
 
 ## Performance
 
