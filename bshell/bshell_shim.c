@@ -690,9 +690,8 @@ static void bsh_apply_bar_vis(Bshell *b) {
 
 static double bsh_vis_target(Bshell *b) {
     if (b == NULL) return 1.0;
-    if (b->posture == 0 || b->bar_hover) return 1.0;
-    if (b->posture == 1) return 0.45;
-    return 0.0;
+    if (b->posture == 1 && !b->bar_hover) return 0.45;
+    return 1.0;
 }
 
 static gboolean bsh_vis_tick(gpointer data) {
@@ -2216,7 +2215,6 @@ void bsh_set_theme(void *handle, const unsigned char *theme, size_t theme_len) {
     }
     int posture = 0;
     if (strcmp(b->context, "deep-work") == 0) posture = 1;
-    else if (strcmp(b->context, "gaming") == 0) posture = 2;
     b->posture = posture;
     bsh_update_posture_visibility(b);
     refresh_placard_text(b);
