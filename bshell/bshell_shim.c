@@ -401,7 +401,7 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, "tooltip, tooltip.background { background-color: rgba(%d,%d,%d,0.94); border: 1px solid rgba(%d,%d,%d,0.55); border-radius: 6px; padding: 4px 7px; box-shadow: none; }\n",
         b->bg.r, b->bg.g, b->bg.b, b->border.r, b->border.g, b->border.b);
     g_string_append_printf(css, "tooltip label { color: #%02x%02x%02x; font-family: \"OpenMono\"; font-size: 11px; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".card-shell { border-radius: 12px; box-shadow: 0 16px 44px rgba(0,0,0,0.50), 0 0 28px rgba(%d,%d,%d,0.16); }\n",
+    g_string_append_printf(css, ".card-shell { border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,0.42), 0 0 22px rgba(%d,%d,%d,0.10); }\n",
         b->accent.r, b->accent.g, b->accent.b);
     g_string_append(css, ".bar { background: none; border: none; box-shadow: none; padding-left: 16px; padding-right: 16px; }\n");
     append_base_font_css(css, b->font_family, b->font_size, b->fg);
@@ -433,7 +433,7 @@ static void build_css(Bshell *b) {
         b->accent.r, b->accent.g, b->accent.b, b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".row.alert-row { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.12); }\n",
         b->alert.r, b->alert.g, b->alert.b, b->alert.r, b->alert.g, b->alert.b);
-    g_string_append(css, ".card { padding: 18px; background: transparent; border: none; box-shadow: none; }\n");
+    g_string_append(css, ".card { padding: 14px; background: transparent; border: none; box-shadow: none; }\n");
     g_string_append_printf(css, ".muted { color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".small { font-size: 11px; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".tiny { font-size: 9px; color: #%02x%02x%02x; font-weight: 700; }\n", b->muted.r, b->muted.g, b->muted.b);
@@ -442,19 +442,19 @@ static void build_css(Bshell *b) {
     g_string_append(css, ".mono { font-family: \"OpenMono\"; }\n");
     g_string_append(css, ".bold { font-weight: 700; }\n");
     g_string_append_printf(css, ".cal-date { color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".weather-box { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.24); border-left: 2px solid #%02x%02x%02x; border-radius: 7px; padding: 11px 12px; }\n",
+    g_string_append_printf(css, ".weather-box { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.24); border-left: 2px solid #%02x%02x%02x; border-radius: 7px; padding: 9px 10px; }\n",
         b->surface.r, b->surface.g, b->surface.b, dark ? 0.30 : 0.38, b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".weather-icon { font-family: \"OpenMono Nerd\"; font-size: 36px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".weather-temp { font-family: \"Anton\"; font-size: 32px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".weather-desc { font-family: \"OpenMono Kinky\"; font-size: 12px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".weather-hl { font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".cal-month { font-family: \"Anton\"; font-size: 18px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
-    g_string_append_printf(css, ".cal-nav { min-width: 28px; min-height: 28px; border-radius: 6px; border: 1px solid rgba(%d,%d,%d,0.36); background-color: rgba(%d,%d,%d,%.3f); font-family: \"OpenMono\"; font-size: 18px; color: #%02x%02x%02x; }\n",
+    g_string_append_printf(css, ".cal-nav { min-width: 26px; min-height: 26px; border-radius: 6px; border: 1px solid rgba(%d,%d,%d,0.36); background-color: rgba(%d,%d,%d,%.3f); font-family: \"OpenMono\"; font-size: 16px; color: #%02x%02x%02x; }\n",
         b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, dark ? 0.32 : 0.38, b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".cal-nav:hover { background-color: #%02x%02x%02x; color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".cal-head { font-size: 10px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
-    g_string_append_printf(css, ".cal-day { min-width: 44px; min-height: 36px; font-size: 13px; font-weight: 600; color: #%02x%02x%02x; border-radius: 4px; }\n", b->fg.r, b->fg.g, b->fg.b);
+    g_string_append_printf(css, ".cal-day { min-width: 40px; min-height: 32px; font-size: 13px; font-weight: 600; color: #%02x%02x%02x; border-radius: 4px; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".cal-weekend { color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".cal-today { background-color: #%02x%02x%02x; color: #%02x%02x%02x; border-radius: 5px; font-family: \"Anton\"; font-size: 16px; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
@@ -462,7 +462,7 @@ static void build_css(Bshell *b) {
         b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, dark ? 0.32 : 0.38, b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".icon-btn:hover { background-color: #%02x%02x%02x; color: #%02x%02x%02x; border-color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b, b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".tile { min-height: 78px; padding: 10px; border: 1px solid rgba(%d,%d,%d,0.32); border-radius: 7px; background-color: rgba(%d,%d,%d,%.3f); color: #%02x%02x%02x; }\n",
+    g_string_append_printf(css, ".tile { min-height: 64px; padding: 8px 10px; border: 1px solid rgba(%d,%d,%d,0.32); border-radius: 7px; background-color: rgba(%d,%d,%d,%.3f); color: #%02x%02x%02x; }\n",
         b->border.r, b->border.g, b->border.b, b->surface.r, b->surface.g, b->surface.b, dark ? 0.30 : 0.38, b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".tile:hover { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.12); }\n", b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".tile.tile-on { border-color: #%02x%02x%02x; background-color: rgba(%d,%d,%d,0.14); }\n", b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
@@ -471,7 +471,7 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, ".tile-value { font-size: 12px; font-weight: 600; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".vol-value { font-family: \"Anton\"; font-size: 26px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
     g_string_append_printf(css, ".vol-icon { font-family: \"OpenMono Nerd\"; font-size: 20px; min-width: 22px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
-    g_string_append_printf(css, ".tile.ts-tile { min-height: 0; padding: 11px 12px; }\n");
+    g_string_append_printf(css, ".tile.ts-tile { min-height: 0; padding: 9px 10px; }\n");
     g_string_append_printf(css, ".status-dot { min-width: 8px; min-height: 8px; border-radius: 999px; background-color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".status-dot.dot-up { background-color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".status-dot.dot-warn { background-color: #%02x%02x%02x; }\n", b->alert.r, b->alert.g, b->alert.b);
@@ -479,7 +479,7 @@ static void build_css(Bshell *b) {
     g_string_append_printf(css, ".media-kicker { font-family: \"Anton\"; font-size: 10px; color: #%02x%02x%02x; }\n", b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".media-art { border-radius: 3px; }\n");
     g_string_append_printf(css, ".alert-icon { color: #%02x%02x%02x; }\n", b->alert.r, b->alert.g, b->alert.b);
-    g_string_append_printf(css, ".row { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.30); border-left: 2px solid rgba(%d,%d,%d,0.72); border-radius: 6px; padding: 9px 11px; }\n",
+    g_string_append_printf(css, ".row { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.30); border-left: 2px solid rgba(%d,%d,%d,0.72); border-radius: 6px; padding: 8px 10px; }\n",
         b->surface.r, b->surface.g, b->surface.b, dark ? 0.26 : 0.34, b->border.r, b->border.g, b->border.b, b->accent.r, b->accent.g, b->accent.b);
     g_string_append_printf(css, ".row-icon-wrap { background-color: rgba(%d,%d,%d,0.12); border: 1px solid rgba(%d,%d,%d,0.32); border-radius: 3px; min-width: 34px; min-height: 34px; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent.r, b->accent.g, b->accent.b);
@@ -531,7 +531,7 @@ static void build_css(Bshell *b) {
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
     g_string_append_printf(css, ".tab.tab-active:hover { background-color: #%02x%02x%02x; color: #%02x%02x%02x; }\n",
         b->accent.r, b->accent.g, b->accent.b, b->accent_fg.r, b->accent_fg.g, b->accent_fg.b);
-    g_string_append_printf(css, ".mini-stat { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.30); border-radius: 6px; padding: 8px 10px; }\n",
+    g_string_append_printf(css, ".mini-stat { background-color: rgba(%d,%d,%d,%.3f); border: 1px solid rgba(%d,%d,%d,0.30); border-radius: 6px; padding: 7px 9px; }\n",
         b->surface.r, b->surface.g, b->surface.b, dark ? 0.28 : 0.36, b->border.r, b->border.g, b->border.b);
     g_string_append_printf(css, ".mini-label { font-size: 9px; font-weight: 700; color: #%02x%02x%02x; }\n", b->muted.r, b->muted.g, b->muted.b);
     g_string_append_printf(css, ".mini-value { font-family: \"Anton\"; font-size: 18px; color: #%02x%02x%02x; }\n", b->fg.r, b->fg.g, b->fg.b);
@@ -1483,7 +1483,7 @@ static void draw_spark_cb(GtkDrawingArea *area, cairo_t *cr, int width, int heig
 }
 
 static GtkWidget *build_calendar_page(Bshell *b) {
-    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_add_css_class(page, "deck-page");
     gtk_widget_set_hexpand(page, TRUE);
     gtk_widget_set_vexpand(page, TRUE);
@@ -1616,14 +1616,14 @@ static void on_volume_changed(GtkRange *range, gpointer user_data) {
 }
 
 static GtkWidget *build_controls_page(Bshell *b) {
-    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_add_css_class(page, "deck-page");
     gtk_widget_set_hexpand(page, TRUE);
     gtk_widget_set_vexpand(page, TRUE);
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 10);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
     b->bt_tile = make_toggle_tile(b, "󰂯", "BLUETOOTH", &b->bt_icon, &b->bt_status, EV_BT_TOGGLE, "row-icon-big");
     gtk_grid_attach(GTK_GRID(grid), b->bt_tile, 0, 0, 1, 1);
     b->mic_tile = make_toggle_tile(b, "󰍬", "MICROPHONE", &b->mic_icon, &b->mic_status, EV_MIC_TOGGLE, "row-icon");
@@ -1704,7 +1704,7 @@ static GtkWidget *build_controls_page(Bshell *b) {
 }
 
 static GtkWidget *build_audio_page(Bshell *b) {
-    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(page, "deck-page");
     gtk_widget_set_hexpand(page, TRUE);
     gtk_widget_set_vexpand(page, TRUE);
@@ -1793,18 +1793,7 @@ static void build_deck(Bshell *b) {
     GtkWidget *bg = NULL;
     b->deck_window = make_popup_window(b, "bshell-deck", &overlay, &bg);
     attach_backdrop(bg, b, EV_DECK_CLOSE);
-    GtkWidget *card = make_popup_card(b, overlay, 420, GTK_ALIGN_END, GTK_ALIGN_START, b->height + 8, 18, &b->deck_wrap);
-    GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    GtkWidget *hspacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_set_hexpand(hspacer, TRUE);
-    gtk_box_append(GTK_BOX(hdr), hspacer);
-    GtkWidget *close_btn = gtk_button_new_with_label("×");
-    gtk_widget_add_css_class(close_btn, "deck-close");
-    attach_action(close_btn, b, EV_DECK_CLOSE, 0);
-    g_signal_connect(close_btn, "clicked", G_CALLBACK(on_button_action), NULL);
-    set_pointer_cursor(close_btn);
-    gtk_box_append(GTK_BOX(hdr), close_btn);
-    gtk_box_append(GTK_BOX(card), hdr);
+    GtkWidget *card = make_popup_card(b, overlay, 360, GTK_ALIGN_END, GTK_ALIGN_START, b->height + 6, 14, &b->deck_wrap);
     b->deck_stack = gtk_stack_new();
     gtk_stack_set_vhomogeneous(GTK_STACK(b->deck_stack), FALSE);
     gtk_stack_set_hhomogeneous(GTK_STACK(b->deck_stack), FALSE);
@@ -2334,7 +2323,7 @@ void bsh_set_panels(void *handle, int deck_open, int deck_tab, int sess) {
         if (deck_open) {
             if (!was_open && tab == 0) calendar_reset(b);
             const char *names[5] = { "calendar", "controls", "audio", "bluetooth", "tailscale" };
-            const int widths[5] = { 420, 420, 300, 300, 300 };
+            const int widths[5] = { 360, 360, 270, 270, 270 };
             if (b->deck_stack != NULL) gtk_stack_set_visible_child_name(GTK_STACK(b->deck_stack), names[tab]);
             if (b->deck_wrap != NULL) gtk_widget_set_size_request(b->deck_wrap, widths[tab], -1);
             if (b->deck_window != NULL) {
