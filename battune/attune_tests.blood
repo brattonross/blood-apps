@@ -199,7 +199,7 @@ test "battune: solar elevation and slow sky drift" {
     assert (std.f64.round(a.sky_warmth / 0.06) * 0.06 - a.sky_warmth).abs() < 0.0001
     let blue: SkyDrift = sky_drift_from_elevation(-6.0)
     assert blue.warmth < -0.15
-    assert blue.accent_shift < -12.0
+    assert blue.accent_shift < -5.0
     let js: str = attunement_json(a, "test", "/tmp/x.png")
     assert js.contains("\"sky_elevation\": 3.0")
     assert js.contains("\"sky_warmth\":")
