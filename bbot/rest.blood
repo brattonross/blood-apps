@@ -1,0 +1,64 @@
+namespace bbot
+
+pub const REST_TIMEOUT_MS: u64 = 10_000u64
+pub const REST_MAX_RESPONSE_BYTES: u64 = 65_536u64
+
+@derive(std.Eq, std.Show)
+pub enum RestError {
+    Header { message: str },
+    Request { message: str },
+    Http { status: u16, body: str },
+}
+
+pub struct Api {
+    pub base_url: str,
+    pub authorization: str,
+}
+
+pub fn Api.from_config(config: Config) -> Api {
+    Api {
+        base_url: config.api_base.clone(),
+        authorization: "Bot ${config.token}",
+    }
+}
+
+@derive(std.Json)
+struct AllowedMentions {
+    parse: Vec<str>,
+}
+
+@derive(std.Json)
+struct MessageBody {
+    content: str,
+    allowed_mentions: AllowedMentions,
+}
+
+fn quiet_text(resp: http.ClientResponse) -> str {
+    try { resp.text()? } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => "<non-UTF-8 response body>",
+    }
+}
+
+pub fn send_message(api: Api, channel_id: u64, content: str) -> () needs { http.Client } fails { RestError } {
+    let url: str = "${api.base_url}/channels/${channel_id}/messages"
+    let req = http.ClientRequest.post(url)
+    let req = try { req.with_header("Authorization", api.authorization)? } catch {
+        err => fail RestError.Header { message: "invalid Authorization header: $err" },
+    }
+    let timeout = http.ClientTimeout.default()
+    let body = MessageBody {
+        content: content.clone(),
+        allowed_mentions: AllowedMentions { parse: [] },
+    }
+    let req = req
+        .with_json(body)
+        .with_timeout(http.ClientTimeout { total_ms: REST_TIMEOUT_MS, ..timeout })
+        .with_max_response_bytes(REST_MAX_RESPONSE_BYTES)
+    let resp: http.ClientResponse = try { http.Client.execute(req)? } catch {
+        err => fail RestError.Request { message: http.ClientError.describe(err) },
+    }
+    let status: u16 = resp.status
+    if status >= 200u16 && status < 300u16 { return }
+    let detail: str = truncate_reply(quiet_text(resp), 400u64)
+    fail RestError.Http { status, body: detail }
+}

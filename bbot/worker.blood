@@ -1,0 +1,42 @@
+namespace bbot
+
+@derive(std.Eq, std.Show)
+pub struct Job {
+    pub message: Message,
+    pub received_ns: u64,
+}
+
+pub fn run_worker(move rx: std.sync.Receiver<Job>, config: Config, api: Api) needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let job: Job = try { rx.recv()? } catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        process_job(job, config, api)
+    }
+    std.sync.Receiver.release<Job>(move rx)
+}
+
+fn reply(api: Api, channel_id: u64, content: str) needs { http.Client, std.sys.Stdio } {
+    try { send_message(api, channel_id, content)? } catch {
+        err => std.sys.Stdio.eprintln("bbot: reply in channel $channel_id failed: $err"),
+    }
+}
+
+fn process_job(job: Job, config: Config, api: Api) needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    if job.message.author_bot { return }
+    let command: Command = match parse_command(job.message.content, config.prefix) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let channel_id: u64 = job.message.channel_id
+    match command {
+        Command.Ping => {
+            let now: u64 = std.sys.Clock.now()
+            let queued_ms: u64 = if now > job.received_ns { (now - job.received_ns) / 1_000_000u64 } else { 0u64 }
+            reply(api, channel_id, "Pong! queued ${queued_ms} ms")
+        },
+        Command.Help => reply(api, channel_id, help_text(config.prefix)),
+        Command.Echo { text } => reply(api, channel_id, echo_text(config.prefix, text)),
+        Command.About => reply(api, channel_id, about_text(config.prefix)),
+    }
+}

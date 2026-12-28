@@ -1,0 +1,45 @@
+namespace bbot
+
+test "parses prefixed commands with arguments" {
+    assert parse_command("!ping", "!") == Option.Some(Command.Ping)
+    assert parse_command("  !HeLp  ", "!") == Option.Some(Command.Help)
+    assert parse_command("!echo hello world", "!") == Option.Some(Command.Echo { text: "hello world" })
+    assert parse_command("!echo", "!") == Option.Some(Command.Echo { text: "" })
+    assert parse_command("?about", "?") == Option.Some(Command.About)
+
+    assert parse_command("ping", "!") is Option.None
+    assert parse_command("!", "!") is Option.None
+    assert parse_command("!unknown thing", "!") is Option.None
+    assert parse_command("!ping", "") is Option.None
+}
+
+test "renders help and about text from the command table" {
+    let help: str = help_text("!")
+    let specs = command_specs()
+    for spec in specs {
+        assert help.contains("!${spec.usage}")
+        assert help.contains(spec.description)
+    }
+    assert help.contains("!echo <text>")
+    let about: str = about_text("!")
+    assert about.contains("Blood")
+    assert about.contains("!help")
+}
+
+test "echo truncates long text on a UTF-8 boundary and disables mentions via REST" {
+    assert echo_text("!", "") == "Usage: `!echo <text>`"
+    assert echo_text("!", "hello") == "hello"
+
+    let long: str = std.text.with_capacity(4_000u64)
+    for _ in 0u64..2_000u64 {
+        long.push("é")
+    }
+    let reply: str = echo_text("!", long)
+    assert reply.len() <= MAX_ECHO_BYTES
+    assert reply.ends_with("...")
+    assert reply.len() > MAX_ECHO_BYTES - 8u64
+    let swallowed: str = "abc"
+    let small: str = truncate_reply(swallowed, 2u64)
+    assert small.len() <= 2u64
+    assert truncate_reply("short", 100u64) == "short"
+}

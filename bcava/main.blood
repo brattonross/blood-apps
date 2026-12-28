@@ -1,0 +1,332 @@
+namespace bcava
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bcava ${VERSION_TRIPLE}"
+pub const FFT_N: u64 = 1024u64
+
+pub const HELP: str = "bcava ${VERSION_TRIPLE} — PipeWire/PulseAudio monitor spectrum for raw visualizers
+
+usage: bcava [options]
+
+options:
+      --source NAME    monitor source (default: default sink monitor)
+      --bars N         number of bars (default: 64)
+      --rate HZ        sample rate (default: 44100)
+      --fps N          output frames per second (default: 30)
+      --frames N       stop after N frames (0 = run forever)
+      --sensitivity N  input gain percentage (default: 150)
+      --gravity N      bar falloff retention percentage 0-100 (default: 90)
+      --text           print one space-separated line per frame instead of raw bytes
+      --info           print the default monitor source and exit
+  -h, --help           show this help
+  -v, --version        show the version
+"
+
+priv extern service PulseShim {
+    fn default_monitor(mut out: [u8], mut err: [u8]) -> i32 = "bca_default_monitor";
+    fn open(source: [u8], rate: u32, mut err: [u8]) -> Option<std.ffi.MutPtr<u8>> = "bca_open";
+    fn read(handle: std.ffi.MutPtr<u8>, mut buf: [u8], mut err: [u8]) -> i32 = "bca_read";
+    fn close(handle: std.ffi.MutPtr<u8>) = "bca_close";
+}
+
+pub struct Options {
+    pub source: str = "",
+    pub bars: u64 = 64u64,
+    pub rate: u64 = 44100u64,
+    pub fps: u64 = 30u64,
+    pub frames: u64 = 0u64,
+    pub sensitivity: u64 = 150u64,
+    pub gravity: u64 = 90u64,
+    pub text: bool = false,
+    pub info: bool = false,
+    pub help: bool = false,
+    pub version: bool = false,
+    pub error: Option<str> = .None,
+}
+
+fn parse_num(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "-h" || a == "--help" {
+            o.help = true
+        } else if a == "-v" || a == "--version" {
+            o.version = true
+        } else if a == "--text" {
+            o.text = true
+        } else if a == "--info" {
+            o.info = true
+        } else if a == "--source" || a.starts_with("--source=") {
+            let v: str = if a == "--source" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--source needs a name"); break }
+                words[i].clone()
+            } else {
+                a[9..a.len()].clone()
+            }
+            o.source = v
+        } else if a == "--bars" || a.starts_with("--bars=") {
+            let v: str = if a == "--bars" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--bars needs a number"); break }
+                words[i].clone()
+            } else {
+                a[7..a.len()].clone()
+            }
+            match parse_num(v) {
+                .Some(n) if n >= 1u64 && n <= 512u64 => o.bars = n,
+                _ => { o.error = .Some("--bars takes 1..512"); break },
+            }
+        } else if a == "--rate" || a.starts_with("--rate=") {
+            let v: str = if a == "--rate" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--rate needs a number"); break }
+                words[i].clone()
+            } else {
+                a[7..a.len()].clone()
+            }
+            match parse_num(v) {
+                .Some(n) if n >= 8000u64 && n <= 192000u64 => o.rate = n,
+                _ => { o.error = .Some("--rate takes 8000..192000"); break },
+            }
+        } else if a == "--fps" || a.starts_with("--fps=") {
+            let v: str = if a == "--fps" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--fps needs a number"); break }
+                words[i].clone()
+            } else {
+                a[6..a.len()].clone()
+            }
+            match parse_num(v) {
+                .Some(n) if n >= 1u64 && n <= 240u64 => o.fps = n,
+                _ => { o.error = .Some("--fps takes 1..240"); break },
+            }
+        } else if a == "--frames" || a.starts_with("--frames=") {
+            let v: str = if a == "--frames" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--frames needs a number"); break }
+                words[i].clone()
+            } else {
+                a[9..a.len()].clone()
+            }
+            match parse_num(v) {
+                .Some(n) => o.frames = n,
+                .None => { o.error = .Some("--frames needs a number"); break },
+            }
+        } else if a == "--sensitivity" || a.starts_with("--sensitivity=") {
+            let v: str = if a == "--sensitivity" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--sensitivity needs a number"); break }
+                words[i].clone()
+            } else {
+                a[14..a.len()].clone()
+            }
+            match parse_num(v) {
+                .Some(n) if n >= 1u64 && n <= 1000u64 => o.sensitivity = n,
+                _ => { o.error = .Some("--sensitivity takes 1..1000"); break },
+            }
+        } else if a == "--gravity" || a.starts_with("--gravity=") {
+            let v: str = if a == "--gravity" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--gravity needs a number"); break }
+                words[i].clone()
+            } else {
+                a[10..a.len()].clone()
+            }
+            match parse_num(v) {
+                .Some(n) if n <= 100u64 => o.gravity = n,
+                _ => { o.error = .Some("--gravity takes 0..100"); break },
+            }
+        } else {
+            o.error = .Some("unknown argument: ${a}")
+            break
+        }
+        i += 1u64
+    }
+    o
+}
+
+pub fn build_edges(rate: u64, bars: u64) -> Vec<u64> {
+    let edges: Vec<u64> = Vec.with_capacity(bars + 1u64)
+    let fmin: f64 = 40.0
+    let fmax: f64 = rate.to_f64() / 2.0
+    if fmax > 16000.0 { fmax = 16000.0 }
+    if fmax <= fmin { fmax = fmin * 1.01 }
+    let ratio: f64 = (fmax / fmin).pow(1.0 / bars.to_f64())
+    let max_bin: u64 = FFT_N / 2u64
+    let b: u64 = 0u64
+    while b <= bars {
+        let f: f64 = fmin * ratio.pow(b.to_f64())
+        let bin: u64 = (f * FFT_N.to_f64() / rate.to_f64()).floor().to_u64()
+        if bin < 1u64 { bin = 1u64 }
+        if bin > max_bin { bin = max_bin }
+        if edges.len() > 0u64 && bin <= edges[edges.len() - 1u64] {
+            bin = edges[edges.len() - 1u64] + 1u64
+            if bin > max_bin { bin = max_bin }
+        }
+        edges.push(bin)
+        b += 1u64
+    }
+    edges
+}
+
+pub fn compute_bars(re: [f32], im: [f32], edges: [u64], sensitivity: u64) -> Vec<u8> {
+    let bars: u64 = if edges.len() > 0u64 { edges.len() - 1u64 } else { 0u64 }
+    let out: Vec<u8> = Vec.with_capacity(bars)
+    let norm: f32 = 1.0f32 / (FFT_N.to_f32() / 4.0f32)
+    let gain: f32 = sensitivity.to_f32() / 100.0f32
+    let b: u64 = 0u64
+    while b < bars {
+        let lo: u64 = edges[b]
+        let hi: u64 = edges[b + 1u64]
+        let peak: f32 = 0.0f32
+        let k: u64 = lo
+        while k < hi && k < FFT_N / 2u64 {
+            let m2: f32 = re[k] * re[k] + im[k] * im[k]
+            if m2 > peak { peak = m2 }
+            k += 1u64
+        }
+        let amp: f32 = std.f32.sqrt(peak) * norm * gain
+        let v: i32 = (amp * 255.0f32).to_i32()
+        if v < 0i32 { v = 0i32 }
+        if v > 255i32 { v = 255i32 }
+        out.push(v.to_u8())
+        b += 1u64
+    }
+    out
+}
+
+priv fn write_stdout(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn emit_frame(bytes: [u8], mut rc: u8) -> bool needs { std.sys.Stdio } {
+    if write_stdout(bytes) {
+        true
+    } else {
+        rc = 1u8
+        false
+    }
+}
+
+fn buffer_text(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 { n += 1u64 }
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, PulseShim } {
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bcava: ${msg}")
+        std.sys.Stdio.eprintln("try 'bcava --help'")
+        return 2u8
+    }
+    if o.help { return if write_stdout(HELP) { 0u8 } else { 1u8 } }
+    if o.version { return if write_stdout("${VERSION}\n") { 0u8 } else { 1u8 } }
+    if o.info {
+        let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(512u64)
+        let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+        let rc: i32 = PulseShim.default_monitor(mut out.slice_mut(0u64, 512u64), mut err.slice_mut(0u64, 256u64))
+        if rc != 0i32 {
+            std.sys.Stdio.eprintln("bcava: ${buffer_text(err.view_of())}")
+            return 1u8
+        }
+        return if write_stdout("${buffer_text(out.view_of())}\n") { 0u8 } else { 1u8 }
+    }
+    let source_bytes: Vec<u8> = std.bytes.of_str(o.source)
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let opened: Option<std.ffi.MutPtr<u8>> = PulseShim.open(
+        source_bytes.view_of(),
+        o.rate.to_u32(),
+        mut err.slice_mut(0u64, 256u64),
+    )
+    let handle: std.ffi.MutPtr<u8> = match opened {
+        .Some(h) => h,
+        .None => {
+            std.sys.Stdio.eprintln("bcava: cannot open monitor: ${buffer_text(err.view_of())}")
+            return 1u8
+        },
+    }
+    let window: Vec<f32> = audio.hann_window(FFT_N)
+    let re: Vec<f32> = Vec.with_capacity(FFT_N)
+    let im: Vec<f32> = Vec.with_capacity(FFT_N)
+    for _ in 0..FFT_N {
+        re.push(0.0f32)
+        im.push(0.0f32)
+    }
+    let edges: Vec<u64> = build_edges(o.rate, o.bars)
+    let prev: Vec<u8> = Vec.with_capacity(o.bars)
+    for _ in 0..o.bars { prev.push(0u8) }
+    let read_buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(FFT_N * 2u64)
+    let out_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(o.bars * 4u64 + 16u64)
+    let start_ns: u64 = std.perf.now_ns()
+    let frame: u64 = 0u64
+    let rc: u8 = 0u8
+    while o.frames == 0u64 || frame < o.frames {
+        let rerr: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+        let r: i32 = PulseShim.read(handle, mut read_buf.slice_mut(0u64, FFT_N * 2u64), mut rerr.slice_mut(0u64, 256u64))
+        if r != 0i32 {
+            std.sys.Stdio.eprintln("bcava: monitor read failed: ${buffer_text(rerr.view_of())}")
+            rc = 1u8
+            break
+        }
+        let samples: [u8] = read_buf.view_of()
+        let i: u64 = 0u64
+        while i < FFT_N {
+            let s: i16 = std.bytes.load_i16_le(samples, i * 2u64)
+            re[i] = (s.to_f32() / 32768.0f32) * window[i]
+            im[i] = 0.0f32
+            i += 1u64
+        }
+        audio.fft_radix2_inplace(mut re, mut im, FFT_N)
+        let vals: Vec<u8> = compute_bars(re.view_of(), im.view_of(), edges.view_of(), o.sensitivity)
+        out_buf.clear()
+        let b: u64 = 0u64
+        while b < vals.len() {
+            let v: u64 = vals[b].to_u64()
+            if o.gravity > 0u64 {
+                let floored: u64 = (prev[b].to_u64() * o.gravity) / 100u64
+                if floored > v { v = floored }
+            }
+            prev[b] = v.to_u8()
+            if o.text {
+                if b > 0u64 { out_buf.push_byte(' ') }
+                out_buf.push_u64(v)
+            } else {
+                out_buf.push_byte(v.to_u8())
+            }
+            b += 1u64
+        }
+        if o.text { out_buf.push_byte('\n') }
+        if !emit_frame(out_buf.view_of(), mut rc) { break }
+        frame += 1u64
+        let target: u64 = start_ns + (frame * 1_000_000_000u64) / o.fps
+        let now: u64 = std.perf.now_ns()
+        if target > now {
+            std.sys.Clock.sleep(std.time.nanos(target - now))
+        }
+    }
+    PulseShim.close(handle)
+    rc
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live, PulseShim } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

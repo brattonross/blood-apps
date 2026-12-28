@@ -1,0 +1,169 @@
+namespace bbot
+
+test "decodes gateway control frames and dispatch" {
+    assert decode_frame(r#"{"op":10,"d":{"heartbeat_interval":41250}}"#)? == Frame.Hello { heartbeat_interval_ms: 41250u64 }
+    assert decode_frame(r#"{"op":1,"d":null}"#)? == Frame.Heartbeat { seq: Option.None }
+    assert decode_frame(r#"{"op":1,"d":42}"#)? == Frame.Heartbeat { seq: Option.Some(42u64) }
+    assert decode_frame(r#"{"op":11}"#)? == Frame.HeartbeatAck
+    assert decode_frame(r#"{"op":7}"#)? == Frame.Reconnect
+    assert decode_frame(r#"{"op":9,"d":true}"#)? == Frame.InvalidSession { resumable: true }
+    assert decode_frame(r#"{"op":9,"d":false}"#)? == Frame.InvalidSession { resumable: false }
+    assert decode_frame(r#"{"op":42,"extra":true}"#)? == Frame.Unknown { op: 42u64 }
+}
+
+test "decodes READY and RESUMED without allocating a generic JSON tree" {
+    let ready: Frame = decode_frame(
+        r#"{"op":0,"s":1,"t":"READY","d":{"v":10,"session_id":"sess-1","resume_gateway_url":"wss://resume.discord.test","user":{"id":"100","username":"bbot","bot":true},"guilds":[],"application":{"id":"100"}}}"#,
+    )?
+    assert ready == Frame.Dispatch {
+        seq: Option.Some(1u64),
+        event: Event.Ready(Ready {
+            session_id: "sess-1",
+            resume_url: Option.Some("wss://resume.discord.test"),
+            user_id: 100u64,
+            username: "bbot",
+        }),
+        name: "READY",
+    }
+    assert decode_frame(r#"{"op":0,"s":2,"t":"RESUMED","d":{}}"#)? == Frame.Dispatch {
+        seq: Option.Some(2u64),
+        event: Event.Resumed,
+        name: "RESUMED",
+    }
+}
+
+test "decodes MESSAGE_CREATE for guild and direct messages" {
+    let guild_message: Frame = decode_frame(
+        r#"{"op":0,"s":7,"t":"MESSAGE_CREATE","d":{"id":"123","channel_id":"456","guild_id":"789","author":{"id":"42","username":"ada","bot":false},"content":"!ping","mentions":[],"extra":{"ignored":true}}}"#,
+    )?
+    assert guild_message == Frame.Dispatch {
+        seq: Option.Some(7u64),
+        event: Event.MessageCreate(Message {
+            id: 123u64,
+            channel_id: 456u64,
+            guild_id: Option.Some(789u64),
+            author_id: 42u64,
+            author_name: "ada",
+            author_bot: false,
+            content: "!ping",
+        }),
+        name: "MESSAGE_CREATE",
+    }
+    let dm: Frame = decode_frame(
+        r#"{"op":0,"s":8,"t":"MESSAGE_CREATE","d":{"id":"124","channel_id":"457","author":{"id":"43","username":"grace","bot":true},"content":""}}"#,
+    )?
+    assert dm == Frame.Dispatch {
+        seq: Option.Some(8u64),
+        event: Event.MessageCreate(Message {
+            id: 124u64,
+            channel_id: 457u64,
+            guild_id: Option.None,
+            author_id: 43u64,
+            author_name: "grace",
+            author_bot: true,
+            content: "",
+        }),
+        name: "MESSAGE_CREATE",
+    }
+}
+
+test "rejects malformed payloads and snowflakes" {
+    let bad_json: bool = try {
+        let _ = decode_frame("not json")?
+        false
+    } catch {
+        std.json.Bad { .. } | ProtocolError { .. } => true,
+    }
+    assert bad_json
+    let bad_id: bool = try {
+        let _ = decode_frame(
+            r#"{"op":0,"s":1,"t":"MESSAGE_CREATE","d":{"id":"nope","channel_id":"1","author":{"id":"2"},"content":""}}"#,
+        )?
+        false
+    } catch {
+        ProtocolError { .. } => true,
+        std.json.Bad { .. } => false,
+    }
+    assert bad_id
+    let zero_interval: bool = try {
+        let _ = decode_frame(r#"{"op":10,"d":{"heartbeat_interval":0}}"#)?
+        false
+    } catch {
+        ProtocolError { .. } => true,
+        std.json.Bad { .. } => false,
+    }
+    assert zero_interval
+}
+
+test "encodes heartbeat, identify and resume payloads" {
+    let heartbeat = std.json.Cursor.new(encode_heartbeat(Option.Some(99u64)))
+    assert heartbeat.field("op")?.as_u64()? == OP_HEARTBEAT
+    assert heartbeat.field("d")?.as_u64()? == 99u64
+
+    let identify_text: str = encode_identify("secret-token", DEFAULT_INTENTS, Option.Some(Shard { id: 1u64, total: 2u64 }))
+    let identify = std.json.Cursor.new(identify_text)
+    assert identify.field("op")?.as_u64()? == OP_IDENTIFY
+    let identify_d = identify.field("d")?
+    assert identify_d.field("token")?.as_str()? == "secret-token"
+    assert identify_d.field("intents")?.as_u64()? == DEFAULT_INTENTS
+    assert identify_d.field("shard")?.index(0u64)?.as_u64()? == 1u64
+    assert identify_d.field("shard")?.index(1u64)?.as_u64()? == 2u64
+    let properties = identify_d.field("properties")?
+    assert properties.field("browser")?.as_str()? == "bbot"
+
+    let unsharded: str = encode_identify("secret-token", DEFAULT_INTENTS, Option.None)
+    assert !unsharded.contains("shard")
+
+    let resume = std.json.Cursor.new(encode_resume("secret-token", "sess-1", 77u64, "MESSAGE_CREATE"))
+    assert resume.field("op")?.as_u64()? == OP_RESUME
+    let resume_d = resume.field("d")?
+    assert resume_d.field("token")?.as_str()? == "secret-token"
+    assert resume_d.field("session_id")?.as_str()? == "sess-1"
+    assert resume_d.field("seq")?.as_u64()? == 77u64
+    assert resume_d.field("event")?.as_str()? == "MESSAGE_CREATE"
+}
+
+test "classifies close codes and computes reconnect backoff" {
+    assert close_decision(4004u16, "") is CloseDecision.Fatal { .. }
+    assert close_decision(4014u16, "") is CloseDecision.Fatal { .. }
+    assert close_decision(4006u16, "") is CloseDecision.Identify { .. }
+    assert close_decision(4007u16, "") is CloseDecision.Identify { .. }
+    assert close_decision(4009u16, "") is CloseDecision.Identify { .. }
+    assert close_decision(1006u16, "") is CloseDecision.Resume { .. }
+    assert close_decision(4000u16, "") is CloseDecision.Resume { .. }
+
+    assert backoff_ms(0u64, 0u64) == 1_000u64
+    assert backoff_ms(1u64, 0u64) == 2_000u64
+    assert backoff_ms(2u64, 499u64) == 4_499u64
+    assert backoff_ms(50u64, 250u64) == 30_250u64
+}
+
+test "builds gateway URLs and heartbeat delays" {
+    assert with_gateway_params("wss://resume.discord.test") == "wss://resume.discord.test/?v=10&encoding=json"
+    assert with_gateway_params("wss://resume.discord.test/") == "wss://resume.discord.test/?v=10&encoding=json"
+    assert with_gateway_params("wss://resume.discord.test/gw?x=1") == "wss://resume.discord.test/gw?x=1&v=10&encoding=json"
+    assert with_gateway_params("wss://resume.discord.test/gw?") == "wss://resume.discord.test/gw?v=10&encoding=json"
+    assert with_gateway_params("wss://gateway.discord.gg/?v=10&encoding=json") == "wss://gateway.discord.gg/?v=10&encoding=json"
+    let bare = GatewaySession.new()
+    assert GatewaySession.url(bare, "wss://gateway.discord.gg") == "wss://gateway.discord.gg/?v=10&encoding=json"
+
+    assert first_heartbeat_delay_ms(41_250u64, 0u64) == 1u64
+    assert first_heartbeat_delay_ms(41_250u64, 123u64) == 123u64
+    assert first_heartbeat_delay_ms(100u64, 250u64) == 50u64
+}
+
+test "tracks session resume state" {
+    let session = GatewaySession.new()
+    assert !GatewaySession.can_resume(session)
+    assert GatewaySession.url(session, DEFAULT_GATEWAY_URL) == DEFAULT_GATEWAY_URL
+    session.session_id = Option.Some("sess-1")
+    assert !GatewaySession.can_resume(session)
+    session.last_seq = Option.Some(5u64)
+    session.resume_url = Option.Some("wss://resume.discord.test")
+    assert GatewaySession.can_resume(session)
+    assert GatewaySession.url(session, DEFAULT_GATEWAY_URL) == "wss://resume.discord.test/?v=10&encoding=json"
+    GatewaySession.clear(mut session)
+    assert !GatewaySession.can_resume(session)
+    assert session.resume_url is Option.None
+    assert GatewaySession.url(session, DEFAULT_GATEWAY_URL) == DEFAULT_GATEWAY_URL
+}

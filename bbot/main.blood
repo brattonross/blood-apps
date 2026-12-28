@@ -1,0 +1,114 @@
+namespace bbot
+
+@derive(std.Eq)
+pub enum BotError {
+    Config { message: str },
+    Runtime { message: str },
+}
+
+impl std.Show for BotError {
+    fn show(x: Self, mut s: str) {
+        match x {
+            BotError.Config { message } => { s.push(message) },
+            BotError.Runtime { message } => { s.push(message) },
+        }
+    }
+}
+
+fn run_shared_worker(
+    move shared: std.sync.Shared<std.sync.Mutex<std.sync.Receiver<Job>>>,
+    config: Config,
+    api: Api,
+) needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let rx: std.sync.Receiver<Job> = std.sync.Shared.with_mutex(shared, { mut inner => inner.share() })
+    run_worker(move rx, config, api)
+    std.sync.Shared.release_mutex_with(move shared, |move inner: std.sync.Receiver<Job>| {
+        std.sync.Receiver.release<Job>(move inner)
+    })
+}
+
+fn run() needs {
+    http.Client,
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Signals,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    http.HostLookup,
+    std.tasks.Tasks,
+} fails { BotError } {
+    let config: Config = try { Config.load()? } catch {
+        ConfigError { message } => fail BotError.Config { message },
+    }
+    std.sys.Stdio.eprintln("bbot: starting ${Config.summary(config)}")
+
+    let signals: std.sys.SignalWatcher = try {
+        let wanted: Vec<std.sys.Signal> = [.Int, .Term]
+        std.sys.Signals.open(wanted)?
+    } catch {
+        err => fail BotError.Runtime { message: "cannot watch SIGINT/SIGTERM: $err" },
+    }
+
+    let stop = Atomic.new<bool>(false)
+    let api: Api = Api.from_config(config)
+    let queue: std.sync.Channel<Job> = std.sync.Channel.new<Job>(config.queue_capacity)
+    let sink: std.sync.Sink<Job> = queue.sink()
+    let worker_handles: std.sync.Shared<std.sync.Mutex<std.sync.Receiver<Job>>> = queue.with_receiver(
+        |r: std.sync.Receiver<Job>| -> std.sync.Shared<std.sync.Mutex<std.sync.Receiver<Job>>> {
+            std.sync.Shared.new_mutex(r.share())
+        },
+    )
+
+    let exit: GatewayExit = scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity<std.tasks.Task<(), std.tasks.NoError>>(config.workers)
+        for _ in 0u64..config.workers {
+            tasks.push(fork {
+                let shared = std.sync.Shared.share(worker_handles)
+                run_shared_worker(move shared, config, api)
+            })
+        }
+
+        let outcome: GatewayExit = run_gateway(move sink, config, signals, stop)
+        stop.store(true, std.sync.Ordering.Release)
+        queue.close()
+        for task in move tasks {
+            let _ = std.tasks.Task.join(move task)
+        }
+        outcome
+    }
+
+    std.sync.Shared.release_mutex_with(move worker_handles, |move inner: std.sync.Receiver<Job>| {
+        std.sync.Receiver.release<Job>(move inner)
+    })
+    std.sync.Channel.release<Job>(move queue)
+    try {
+        std.sys.Signals.close(move signals)?
+    } catch {
+        err => std.sys.Stdio.eprintln("bbot: failed to close signal watcher: $err"),
+    }
+
+    match exit {
+        GatewayExit.Stopped => {
+            std.sys.Stdio.eprintln("bbot: stopped")
+            ()
+        },
+        GatewayExit.Fatal { reason } => fail BotError.Runtime { message: reason },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        try {
+            run()?
+            0u8
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("bbot: $err")
+                1u8
+            },
+        }
+    }
+}

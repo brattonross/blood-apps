@@ -1,0 +1,84 @@
+namespace bbot
+
+priv fn worker_test_config() -> Config {
+    Config {
+        token: "test-token",
+        intents: DEFAULT_INTENTS,
+        prefix: "!",
+        gateway_url: DEFAULT_GATEWAY_URL,
+        api_base: "https://discord.test/api/v10",
+        workers: 4u64,
+        queue_capacity: 1024u64,
+        poll_ms: 250u64,
+        shard: Option.None,
+    }
+}
+
+priv fn worker_test_api() -> Api {
+    Api { base_url: "https://discord.test/api/v10", authorization: "Bot test-token" }
+}
+
+priv fn worker_test_job(content: str, bot: bool) -> Job {
+    Job {
+        message: Message {
+            id: 10u64,
+            channel_id: 123u64,
+            guild_id: Option.Some(99u64),
+            author_id: 7u64,
+            author_name: "tester",
+            author_bot: bot,
+            content: content.clone(),
+        },
+        received_ns: 0u64,
+    }
+}
+
+test "process_job replies to ping, help, echo, and about without logging errors" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        http.ClientStubCtrl.on_post("/api/v10/channels/123/messages", 200u16, r#"{"id":"1"}"#)
+        let config: Config = worker_test_config()
+        let api: Api = worker_test_api()
+        process_job(worker_test_job("!ping", false), config, api)
+        process_job(worker_test_job("!help", false), config, api)
+        process_job(worker_test_job("!echo hello", false), config, api)
+        process_job(worker_test_job("!about", false), config, api)
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "process_job ignores bots and non-commands" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let config: Config = worker_test_config()
+        let api: Api = worker_test_api()
+        process_job(worker_test_job("!ping", true), config, api)
+        process_job(worker_test_job("plain chat", false), config, api)
+        process_job(worker_test_job("!unknown", false), config, api)
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+priv fn worker_stderr_is_empty() -> bool needs { std.sys.Stdio.CaptureControl } {
+    try { std.sys.Stdio.Capture.stderr_text()? == "" } catch {
+        std.Malformed { .. } => false,
+    }
+}
+
+test "run_worker drains the queue and handles channel shutdown" {
+    let channel = std.sync.Channel.new<Job>(4u64)
+    match channel.send(worker_test_job("!ping", false)) {
+        .Ok(_) => (),
+        .Err(_) => assert false,
+    }
+    match channel.send(worker_test_job("plain chat", false)) {
+        .Ok(_) => (),
+        .Err(_) => assert false,
+    }
+    channel.close()
+    let receiver = channel.with_receiver(|r: std.sync.Receiver<Job>| -> std.sync.Receiver<Job> { r.share() })
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        http.ClientStubCtrl.on_post("/api/v10/channels/123/messages", 200u16, r#"{"id":"1"}"#)
+        run_worker(move receiver, worker_test_config(), worker_test_api())
+        assert worker_stderr_is_empty()
+    }
+    std.sync.Channel.release<Job>(move channel)
+}

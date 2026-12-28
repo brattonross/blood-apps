@@ -1,0 +1,356 @@
+namespace bscarlett
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bscarlett ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bscarlett ${VERSION_TRIPLE} — control the Focusrite Scarlett mixer through ALSA
+
+usage: bscarlett [--card N] <command> [args]
+
+commands:
+  list              show every control and its value
+  get NAME          print one control value
+  set NAME VALUE    change one control
+  dump              print writable controls as 'name = value'
+  apply FILE        apply a saved set of 'name = value' lines
+  info              show card and firmware information
+  -h, --help        show this help
+  -v, --version     show the version
+
+options:
+  --card N          ALSA card number or hw:X (default: autodetect Scarlett)
+"
+
+priv extern service ScarlettShim {
+    fn dump(card: std.ffi.CStr, writable_only: i32, mut out: [u8], mut err: [u8]) -> i32 = "bsc_dump";
+    fn get(card: std.ffi.CStr, name: std.ffi.CStr, mut out: [u8], mut err: [u8]) -> i32 = "bsc_get";
+    fn set(card: std.ffi.CStr, name: std.ffi.CStr, value: std.ffi.CStr, mut err: [u8]) -> i32 = "bsc_set";
+}
+
+pub struct Options {
+    pub card: Option<str> = .None,
+    pub command: str = "",
+    pub args: Vec<str> = [],
+    pub help: bool = false,
+    pub version: bool = false,
+    pub error: Option<str> = .None,
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "-h" || a == "--help" {
+            o.help = true
+        } else if a == "-v" || a == "--version" {
+            o.version = true
+        } else if a == "--card" {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("--card needs a number or hw:X")
+                break
+            }
+            o.card = .Some(words[i].clone())
+        } else if a.starts_with("--card=") {
+            let v: str = a[7..a.len()].clone()
+            if v.len() == 0u64 { o.error = .Some("--card needs a number or hw:X"); break }
+            o.card = .Some(v)
+        } else if a.starts_with("-") && o.command.len() == 0u64 {
+            o.error = .Some("unknown option: ${a}")
+            break
+        } else if o.command.len() == 0u64 {
+            o.command = a.clone()
+        } else {
+            o.args.push(a.clone())
+        }
+        i += 1u64
+    }
+    o
+}
+
+pub fn find_scarlett(cards_text: str) -> Option<str> {
+    for line in cards_text.lines() {
+        if line.contains("Scarlett") {
+            let t: str = line.trim()
+            let end: u64 = 0u64
+            while end < t.len() && t.byte(end) >= 48u8 && t.byte(end) <= 57u8 { end += 1u64 }
+            if end > 0u64 { return .Some(t[0..end].clone()) }
+        }
+    }
+    .None
+}
+
+pub fn card_line(cards_text: str, number: str) -> Option<str> {
+    let needle: str = "${number} ["
+    for line in cards_text.lines() {
+        let t: str = line.trim()
+        if t.starts_with(needle) { return .Some(t.clone()) }
+    }
+    .None
+}
+
+pub fn normalize_card(raw: str) -> str {
+    if raw.starts_with("hw:") { raw.clone() } else { "hw:${raw}" }
+}
+
+pub fn normalize_card_number(raw: str) -> str {
+    if raw.starts_with("hw:") { raw[3..raw.len()].clone() } else { raw.clone() }
+}
+
+pub fn split_setting(line: str) -> Option<(str, str)> {
+    let n: u64 = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        if line.byte(i) == '=' {
+            let key: str = line[0..i].trim().clone()
+            let val: str = line[i + 1u64..n].trim().clone()
+            if key.len() == 0u64 || val.len() == 0u64 { return .None }
+            return .Some((key, val))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn cstr(s: str) -> Option<std.ffi.CStr> needs { std.mem.Arena } {
+    try { .Some(std.ffi.CStr.from_str(s)?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn buffer_text(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 { n += 1u64 }
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+priv fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+priv fn shim_dump(card: str, writable_only: bool, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes) -> i32 needs { ScarlettShim, std.mem.Arena } {
+    let c: std.ffi.CStr = match cstr(card) { .Some(v) => v, .None => return -2 }
+    let flag: i32 = if writable_only { 1i32 } else { 0i32 }
+    ScarlettShim.dump(c, flag, mut out.slice_mut(0u64, 65536u64), mut err.slice_mut(0u64, 256u64))
+}
+
+priv fn shim_get(card: str, name: str, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes) -> i32 needs { ScarlettShim, std.mem.Arena } {
+    let c: std.ffi.CStr = match cstr(card) { .Some(v) => v, .None => return -2 }
+    let n: std.ffi.CStr = match cstr(name) { .Some(v) => v, .None => return -2 }
+    ScarlettShim.get(c, n, mut out.slice_mut(0u64, 512u64), mut err.slice_mut(0u64, 256u64))
+}
+
+priv fn shim_set(card: str, name: str, value: str, mut err: std.bytes.Bytes) -> i32 needs { ScarlettShim, std.mem.Arena } {
+    let c: std.ffi.CStr = match cstr(card) { .Some(v) => v, .None => return -2 }
+    let n: std.ffi.CStr = match cstr(name) { .Some(v) => v, .None => return -2 }
+    let v: std.ffi.CStr = match cstr(value) { .Some(x) => x, .None => return -2 }
+    ScarlettShim.set(c, n, v, mut err.slice_mut(0u64, 256u64))
+}
+
+priv fn resolve_card(o: Options) -> Option<str> needs { std.sys.Fs } {
+    match o.card {
+        .Some(raw) => .Some(normalize_card(raw)),
+        .None => {
+            let text: str = try { std.sys.Fs.read_text("/proc/asound/cards")? } catch {
+                std.sys.IoError { .. } => return .None,
+                std.Malformed { .. } => return .None,
+            }
+            match find_scarlett(text) {
+                .Some(num) => .Some(normalize_card(num)),
+                .None => .None,
+            }
+        },
+    }
+}
+
+priv fn print_pairs(raw: str) -> u8 needs { std.sys.Stdio } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 64u64)
+    for line in raw.lines() {
+        if line.len() == 0u64 { continue }
+        let tab: Option<u64> = .None
+        let i: u64 = 0u64
+        while i < line.len() {
+            if line.byte(i) == '\t' {
+                tab = .Some(i)
+                break
+            }
+            i += 1u64
+        }
+        match tab {
+            .Some(pos) => {
+                out.push_str(line[0..pos].trim())
+                out.push_str(" = ")
+                out.push_str(line[pos + 1u64..line.len()].trim())
+                out.push_byte('\n')
+            },
+            .None => (),
+        }
+    }
+    write_stdout(std.text.from_utf8_lossy(out.view_of()))
+}
+
+priv fn run_list(card: str, writable_only: bool) -> u8 needs { std.sys.Stdio, ScarlettShim, std.mem.Arena } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(65536u64)
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let rc: i32 = shim_dump(card, writable_only, mut out, mut err)
+    if rc != 0i32 {
+        std.sys.Stdio.eprintln("bscarlett: ${buffer_text(err.view_of())}")
+        return 1u8
+    }
+    print_pairs(buffer_text(out.view_of()))
+}
+
+priv fn run_get(card: str, name: str) -> u8 needs { std.sys.Stdio, ScarlettShim, std.mem.Arena } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(512u64)
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let rc: i32 = shim_get(card, name, mut out, mut err)
+    if rc != 0i32 {
+        std.sys.Stdio.eprintln("bscarlett: ${buffer_text(err.view_of())}")
+        return 1u8
+    }
+    write_stdout("${buffer_text(out.view_of())}\n")
+}
+
+priv fn run_set(card: str, name: str, value: str) -> u8 needs { std.sys.Stdio, ScarlettShim, std.mem.Arena } {
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let rc: i32 = shim_set(card, name, value, mut err)
+    if rc != 0i32 {
+        std.sys.Stdio.eprintln("bscarlett: ${buffer_text(err.view_of())}")
+        return 1u8
+    }
+    0u8
+}
+
+priv fn run_apply(card: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, ScarlettShim, std.mem.Arena } {
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bscarlett: cannot read ${path}")
+            return 1u8
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bscarlett: ${path} is not valid text")
+            return 1u8
+        },
+    }
+    let failures: u64 = 0u64
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.len() == 0u64 || t.starts_with("#") { continue }
+        match split_setting(t) {
+            .Some(pair) => {
+                let key: str = pair.0
+                let value: str = pair.1
+                let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+                if shim_set(card, key, value, mut err) != 0i32 {
+                    std.sys.Stdio.eprintln("bscarlett: ${key}: ${buffer_text(err.view_of())}")
+                    failures += 1u64
+                }
+            },
+            .None => {
+                std.sys.Stdio.eprintln("bscarlett: malformed line: ${t}")
+                failures += 1u64
+            },
+        }
+    }
+    if failures > 0u64 { 1u8 } else { 0u8 }
+}
+
+priv fn run_info(card: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, ScarlettShim, std.mem.Arena } {
+    let cards: str = std.sys.Fs.read_text("/proc/asound/cards") ?? ""
+    let num: str = normalize_card_number(card)
+    let line: Option<str> = card_line(cards, num)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("card: ${card}\n")
+    if line is .Some(l) {
+        let colon: Option<u64> = try { .Some(l.find(": ")?) } catch { std.NotFound { .. } => .None }
+        let desc: str = match colon {
+            .Some(pos) => l[pos + 2u64..l.len()].trim().clone(),
+            .None => l.clone(),
+        }
+        out.push_str("name: ${desc}\n")
+    }
+    let fw: str = run_get_value(card, "Firmware Version")
+    let minfw: str = run_get_value(card, "Minimum Firmware Version")
+    if fw.len() > 0u64 {
+        out.push_str("firmware: ${fw}")
+        if minfw.len() > 0u64 { out.push_str(" (minimum ${minfw})") }
+        out.push_byte('\n')
+    }
+    write_stdout(std.text.from_utf8_lossy(out.view_of()))
+}
+
+priv fn run_get_value(card: str, name: str) -> str needs { ScarlettShim, std.mem.Arena } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(512u64)
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    if shim_get(card, name, mut out, mut err) != 0i32 { return "" }
+    buffer_text(out.view_of())
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, ScarlettShim, std.mem.Arena } {
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bscarlett: ${msg}")
+        return 2u8
+    }
+    if o.help { return write_stdout(HELP) }
+    if o.version { return write_stdout("${VERSION}\n") }
+    if o.command.len() == 0u64 {
+        std.sys.Stdio.eprintln("bscarlett: missing command")
+        std.sys.Stdio.eprintln("try 'bscarlett --help'")
+        return 2u8
+    }
+    if o.command == "list" {
+        if o.args.len() != 0u64 { std.sys.Stdio.eprintln("bscarlett: list takes no arguments"); return 2u8 }
+        return run_list_for(o, false)
+    }
+    if o.command == "dump" {
+        if o.args.len() != 0u64 { std.sys.Stdio.eprintln("bscarlett: dump takes no arguments"); return 2u8 }
+        return run_list_for(o, true)
+    }
+    if o.command == "get" {
+        if o.args.len() != 1u64 { std.sys.Stdio.eprintln("bscarlett: get needs one control name"); return 2u8 }
+        let card: str = match resolve_card(o) { .Some(c) => c, .None => { std.sys.Stdio.eprintln("bscarlett: no Scarlett card found (use --card)"); return 1u8 } }
+        return run_get(card, o.args[0])
+    }
+    if o.command == "set" {
+        if o.args.len() != 2u64 { std.sys.Stdio.eprintln("bscarlett: set needs NAME VALUE"); return 2u8 }
+        let card: str = match resolve_card(o) { .Some(c) => c, .None => { std.sys.Stdio.eprintln("bscarlett: no Scarlett card found (use --card)"); return 1u8 } }
+        return run_set(card, o.args[0], o.args[1])
+    }
+    if o.command == "apply" {
+        if o.args.len() != 1u64 { std.sys.Stdio.eprintln("bscarlett: apply needs a file"); return 2u8 }
+        let card: str = match resolve_card(o) { .Some(c) => c, .None => { std.sys.Stdio.eprintln("bscarlett: no Scarlett card found (use --card)"); return 1u8 } }
+        return run_apply(card, o.args[0])
+    }
+    if o.command == "info" {
+        if o.args.len() != 0u64 { std.sys.Stdio.eprintln("bscarlett: info takes no arguments"); return 2u8 }
+        let card: str = match resolve_card(o) { .Some(c) => c, .None => { std.sys.Stdio.eprintln("bscarlett: no Scarlett card found (use --card)"); return 1u8 } }
+        return run_info(card)
+    }
+    std.sys.Stdio.eprintln("bscarlett: unknown command: ${o.command}")
+    2u8
+}
+
+priv fn run_list_for(o: Options, writable_only: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ScarlettShim, std.mem.Arena } {
+    let card: str = match resolve_card(o) {
+        .Some(c) => c,
+        .None => {
+            std.sys.Stdio.eprintln("bscarlett: no Scarlett card found (use --card)")
+            return 1u8
+        },
+    }
+    run_list(card, writable_only)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.mem.Arena, ScarlettShim } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

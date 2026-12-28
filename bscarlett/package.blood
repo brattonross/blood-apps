@@ -1,0 +1,13 @@
+Package {
+    name: "bscarlett"
+    version: "0.1.0"
+    entry: "bscarlett.main"
+    ffi: Ffi {
+        symbols: ["bsc_*"]
+        linux: Link {
+            c_sources: ["scarlett_shim.c"]
+            libs: ["asound"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}

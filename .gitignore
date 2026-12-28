@@ -1,0 +1,12 @@
+.blood/
+.blood-db/
+target/
+.envrc
+*.env
+*.o
+*.obj
+*.lib
+*.exp
+*.exe
+*.dll
+*.pdb

@@ -1,0 +1,60 @@
+namespace bscarlett
+
+test "find_scarlett picks the Scarlett card number" {
+    let cards: str = " 0 [Nano           ]: USB-Audio - Yeti Nano\n 3 [Gen            ]: USB-Audio - Scarlett 2i2 4th Gen\n"
+    assert find_scarlett(cards) is .Some("3")
+    assert find_scarlett(" 0 [Nano           ]: USB-Audio - Yeti Nano\n") is .None
+}
+
+test "card_line and normalize_card handle hw names" {
+    let cards: str = " 3 [Gen            ]: USB-Audio - Scarlett 2i2 4th Gen\n"
+    assert card_line(cards, "3") is .Some("3 [Gen            ]: USB-Audio - Scarlett 2i2 4th Gen")
+    assert card_line(cards, "2") is .None
+    assert normalize_card("3") == "hw:3"
+    assert normalize_card("hw:3") == "hw:3"
+    assert normalize_card_number("hw:3") == "3"
+    assert normalize_card_number("3") == "3"
+}
+
+test "split_setting parses aligned name = value lines" {
+    match split_setting("Line In 1 Gain Capture Volume = 7") {
+        .Some(pair) => {
+            assert pair.0 == "Line In 1 Gain Capture Volume"
+            assert pair.1 == "7"
+        },
+        .None => assert false,
+    }
+    assert split_setting("no equals sign") is .None
+    assert split_setting(" = 7") is .None
+    assert split_setting("x = ") is .None
+}
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+test "list dump and info reject extra arguments" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.mem.Arena, ScarlettShim } {
+        assert run(words(["list", "extra"])) == 2u8
+        assert run(words(["dump", "extra"])) == 2u8
+        assert run(words(["info", "extra"])) == 2u8
+        assert run(words(["list", "--bogus"])) == 2u8
+        let err: str = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("list takes no arguments")
+        assert err.contains("dump takes no arguments")
+        assert err.contains("info takes no arguments")
+    }
+}
+
+test "parse_options collects card and command args" {
+    let a: Options = parse_options(["list"])
+    assert a.error is .None && a.command == "list" && a.args.len() == 0u64
+    let b: Options = parse_options(["--card", "3", "set", "Line In 1 Gain Capture Volume", "10"])
+    assert b.error is .None && b.card is .Some("3") && b.command == "set" && b.args.len() == 2u64
+    let c: Options = parse_options(["--card=hw:3", "get", "Firmware Version"])
+    assert c.error is .None && c.card is .Some("hw:3") && c.command == "get"
+    assert parse_options(["--bogus"]).error is .Some(_)
+    assert parse_options(["--card"]).error is .Some(_)
+}

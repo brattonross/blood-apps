@@ -1,0 +1,113 @@
+namespace bshell
+
+priv extern service BShellTestShim {
+    fn base_font_css(font: [u8], mut out: [u8]) -> i32 = "bsh_test_base_font_css";
+    fn load_art(path: [u8]) -> i32 = "bsh_test_load_art";
+}
+
+priv fn cbuf_text(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 { n += 1u64 }
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+test "options and parsers" {
+    let o: Options = parse_options([])
+    assert o.error is .None && o.height == 36u32 && o.seconds == 0u64 && !o.print_only
+    assert o.font == "OpenMono 13"
+    let p: Options = parse_options(["--height=40", "--font", "Mono 12", "--seconds", "2", "--print"])
+    assert p.error is .None && p.height == 40u32 && p.font == "Mono 12" && p.seconds == 2u64 && p.print_only
+    assert parse_options(["--height", "4"]).error is .Some(_)
+    assert parse_options(["--bogus"]).error is .Some(_)
+    assert parse_workspace("workspace 3 (web) on monitor HDMI-A-1:\n") is .Some("3")
+    assert parse_workspace("nope") is .None
+    assert parse_workspace_id("workspace 3 (web) on monitor HDMI-A-1:\n") == 3u64
+    assert parse_volume("Volume: 0.40\n") is .Some((40u64, false))
+    assert parse_volume("Volume: 0.07 [MUTED]\n") is .Some((7u64, true))
+    assert parse_volume("garbage") is .None
+    assert parse_mic_muted("Mute: yes\n") is .Some(true)
+    assert parse_mic_muted("Mute: no\n") is .Some(false)
+    assert parse_accent("  f9a959\n") == "f9a959"
+    assert parse_accent("\n") == "f9a959"
+    assert parse_submap("default\n") == ""
+    assert parse_submap(" resize\n") == "RESIZE"
+}
+
+test "palette and workspace status parsing" {
+    let pal: Palette = parse_palette("{\"bg\":\"#2d2d2d\",\"fg\":\"#cccccc\",\"muted\":\"#b4b7b4\",\"accent\":\"#f9a959\",\"accent_fg\":\"#000000\",\"err\":\"#ef4444\",\"surface\":\"#393939\",\"border\":\"#6e6e6e\",\"pill_idle_text\":\"#9e9e9e\"}")
+    assert pal.bg == "#2d2d2d" && pal.fg == "#cccccc" && pal.accent == "#f9a959" && pal.alert == "#ef4444"
+    assert palette_theme_text(pal).contains("accent=#f9a959")
+    let ws: str = "workspace 1 (1) on monitor HDMI-A-1:\n\twindows: 4\n\nworkspace 2 (2) on monitor HDMI-A-1:\n\twindows: 1\n\nworkspace 4 (4) on monitor HDMI-A-1:\n\twindows: 0\n\n"
+    assert parse_workspace_mask(ws) == "1100000000"
+}
+
+test "weather, tailscale, bluetooth, wifi and media parsing" {
+    let wtext: str = "{\"current_units\":{\"temperature_2m\":\"°C\",\"weather_code\":\"wmo code\",\"is_day\":\"\"},\"current\":{\"temperature_2m\":10.5,\"weather_code\":3,\"is_day\":0},\"daily_units\":{\"temperature_2m_max\":\"°C\",\"temperature_2m_min\":\"°C\",\"sunrise\":\"iso8601\",\"sunset\":\"iso8601\",\"precipitation_probability_max\":\"%\"},\"daily\":{\"temperature_2m_max\":[11.5],\"temperature_2m_min\":[5.4],\"sunrise\":[\"2026-12-27T08:05\"],\"sunset\":[\"2026-12-27T15:57\"],\"precipitation_probability_max\":[6]}}"
+    let w: Weather = parse_weather(wtext)
+    assert w.ready && w.temp == "11°" && w.description == "Overcast" && w.high == "12°" && w.low == "5°"
+    assert w.rain == "6%" && w.sunrise == "08:05" && w.sunset == "15:57" && w.daylight == "7h 52m"
+    let ts: TailscaleInfo = parse_tailscale("{\"BackendState\":\"Running\",\"TailscaleIPs\":[\"100.98.103.15\"]}")
+    assert ts.ready && ts.up && ts.state == 1u64 && ts.text == "Up · 100.98.103.15"
+    let bt: BtInfo = parse_bluetooth("Controller 00:1A\n\tAlias: ness\n\tPowered: yes\n", "Device 80:99:E7:57:4E:6B WH-1000XM4\n")
+    assert bt.exists && bt.on && bt.text == "WH-1000XM4"
+    let wifi: WifiInfo = parse_wifi("enp39s0:ethernet:connected:Wired\n", "disabled\n")
+    assert !wifi.exists
+    let wifi2: WifiInfo = parse_wifi("wlan0:wifi:connected:Home Net\n", "enabled\n")
+    assert wifi2.exists && wifi2.on && wifi2.text == "Home Net"
+    let dests: Vec<str> = list_mpris_dests("org.freedesktop.DBus 1\norg.mpris.MediaPlayer2.chromium.instance9 123 ross\norg.mpris.MediaPlayer2.vlc 456 ross\n")
+    assert dests.len() == 2u64 && dests[0] == "org.mpris.MediaPlayer2.chromium.instance9" && dests[1] == "org.mpris.MediaPlayer2.vlc"
+    let meta: str = "a{sv} 5 \"mpris:artUrl\" s \"file:///tmp/cover.png\" \"xesam:artist\" as 1 \"Artist Name\" \"xesam:title\" s \"Track Title\""
+    let media: MediaInfo = parse_media(meta, "s \"Playing\"", dests[0])
+    assert media.present && media.playing && media.title == "Track Title" && media.artist == "Artist Name" && media.art == "/tmp/cover.png"
+    let empty: MediaInfo = parse_media("", "", "")
+    assert !empty.present && !empty.playing
+}
+
+test "wifi terse fields unescape colons and backslashes" {
+    let stylized: WifiInfo = parse_wifi("wlan0:wifi:connected:My\\:Net\n", "enabled\n")
+    assert stylized.exists && stylized.text == "My:Net"
+    let slashed: WifiInfo = parse_wifi("wlan0:wifi:connected:My\\\\Net\n", "enabled\n")
+    assert slashed.exists && slashed.text == "My\\Net"
+}
+
+test "media metadata with an empty artist array keeps artist empty" {
+    let meta: str = "a{sv} 2 \"xesam:artist\" as 0 \"xesam:title\" s \"Track Title\""
+    let media: MediaInfo = parse_media(meta, "s \"Playing\"", "org.mpris.MediaPlayer2.test")
+    assert media.present && media.title == "Track Title" && media.artist == ""
+}
+
+test "base font css uses the requested family and size" {
+    provide { BShellTestShim } {
+        let font: Vec<u8> = std.bytes.of_str("DejaVu Sans 20")
+        let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(512u64)
+        let rc: i32 = BShellTestShim.base_font_css(font.view_of(), mut out.slice_mut(0u64, 512u64))
+        assert rc > 0i32
+        let text: str = cbuf_text(out.view_of())
+        assert text.contains("font-family: \"DejaVu Sans\"; font-size: 20px")
+    }
+}
+
+test "media art loads from filename and reports missing files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, BShellTestShim } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bshell-art")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let path: str = "${root}/art.png"
+        let png: Vec<u8> = [
+            137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8,
+            0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8,
+            0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8,
+            8u8, 6u8, 0u8, 0u8, 0u8, 31u8, 21u8, 196u8,
+            137u8, 0u8, 0u8, 0u8, 13u8, 73u8, 68u8, 65u8,
+            84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8,
+            31u8, 0u8, 5u8, 0u8, 1u8, 255u8, 137u8, 153u8,
+            61u8, 29u8, 0u8, 0u8, 0u8, 0u8, 73u8, 69u8,
+            78u8, 68u8, 174u8, 66u8, 96u8, 130u8,
+        ]
+        std.sys.Fs.write(path, png)?
+        let good: Vec<u8> = std.bytes.of_str(path)
+        assert BShellTestShim.load_art(good.view_of()) == 0i32
+        let missing: Vec<u8> = std.bytes.of_str("${root}/missing.png")
+        assert BShellTestShim.load_art(missing.view_of()) == 1i32
+    }
+}

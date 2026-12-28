@@ -1,0 +1,98 @@
+namespace bbot
+
+test "loads defaults with only DISCORD_TOKEN set" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_TOKEN", "test-token")
+        let config: Config = Config.load()?
+        assert config.token == "test-token"
+        assert config.intents == DEFAULT_INTENTS
+        assert config.prefix == "!"
+        assert config.gateway_url == DEFAULT_GATEWAY_URL
+        assert config.api_base == DEFAULT_API_BASE
+        assert config.workers == DEFAULT_WORKERS
+        assert config.queue_capacity == DEFAULT_QUEUE_CAPACITY
+        assert config.poll_ms == DEFAULT_POLL_MS
+        assert config.shard is Option.None
+        let summary: str = Config.summary(config)
+        assert summary.contains("workers=4")
+        assert !summary.contains("test-token")
+    }
+}
+
+test "loads custom settings and shard configuration" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DISCORD_TOKEN", "  test-token  ")
+        std.sys.Env.Test.set("DISCORD_INTENTS", "32768")
+        std.sys.Env.Test.set("BBOT_PREFIX", "?")
+        std.sys.Env.Test.set("BBOT_GATEWAY_URL", "wss://gateway.test/?v=10&encoding=json")
+        std.sys.Env.Test.set("BBOT_API_BASE", "https://api.test/api/v10///")
+        std.sys.Env.Test.set("BBOT_WORKERS", "8")
+        std.sys.Env.Test.set("BBOT_QUEUE_CAPACITY", "2048")
+        std.sys.Env.Test.set("BBOT_POLL_MS", "100")
+        std.sys.Env.Test.set("BBOT_SHARD", "1/4")
+        let config: Config = Config.load()?
+        assert config.token == "test-token"
+        assert config.intents == 32_768u64
+        assert config.prefix == "?"
+        assert config.api_base == "https://api.test/api/v10"
+        assert config.workers == 8u64
+        assert config.queue_capacity == 2048u64
+        assert config.poll_ms == 100u64
+        assert config.shard == Option.Some(Shard { id: 1u64, total: 4u64 })
+        assert Config.summary(config).contains("shard=1/4")
+    }
+}
+
+test "rejects missing or malformed configuration" {
+    provide { std.sys.Env.Test } {
+        let missing: bool = try {
+            let _ = Config.load()?
+            false
+        } catch {
+            ConfigError { .. } => true,
+        }
+        assert missing
+
+        std.sys.Env.Test.set("DISCORD_TOKEN", "bad token")
+        let bad_token: bool = try {
+            let _ = Config.load()?
+            false
+        } catch {
+            ConfigError { .. } => true,
+        }
+        assert bad_token
+
+        std.sys.Env.Test.set("DISCORD_TOKEN", "good-token")
+        std.sys.Env.Test.set("BBOT_WORKERS", "0")
+        let bad_workers: bool = try {
+            let _ = Config.load()?
+            false
+        } catch {
+            ConfigError { .. } => true,
+        }
+        assert bad_workers
+
+        std.sys.Env.Test.set("BBOT_WORKERS", "4")
+        std.sys.Env.Test.set("BBOT_SHARD", "4/4")
+        let bad_shard: bool = try {
+            let _ = Config.load()?
+            false
+        } catch {
+            ConfigError { .. } => true,
+        }
+        assert bad_shard
+
+        std.sys.Env.Test.set("BBOT_SHARD", "not-a-shard")
+        let malformed_shard: bool = try {
+            let _ = Config.load()?
+            false
+        } catch {
+            ConfigError { .. } => true,
+        }
+        assert malformed_shard
+
+        std.sys.Env.Test.set("BBOT_SHARD", "0/1")
+        let single: Config = Config.load()?
+        assert single.shard is Option.None
+    }
+}

@@ -1,0 +1,685 @@
+namespace bshell
+
+pub struct Palette {
+    pub bg: str = "#2d2d2d",
+    pub fg: str = "#cccccc",
+    pub muted: str = "#b4b7b4",
+    pub accent: str = "#f9a959",
+    pub accent_fg: str = "#000000",
+    pub alert: str = "#ef4444",
+    pub surface: str = "#393939",
+    pub border: str = "#6e6e6e",
+    pub pill_idle_text: str = "#9e9e9e",
+}
+
+pub struct Weather {
+    pub ready: bool = false,
+    pub icon: str = "☁",
+    pub temp: str = "—",
+    pub description: str = "Weather unavailable",
+    pub high: str = "—",
+    pub low: str = "—",
+    pub rain: str = "—",
+    pub sunrise: str = "—",
+    pub sunset: str = "—",
+    pub daylight: str = "—",
+}
+
+pub struct TailscaleInfo {
+    pub ready: bool = false,
+    pub up: bool = false,
+    pub state: u64 = 0u64,
+    pub text: str = "Checking…",
+}
+
+pub struct BtInfo {
+    pub exists: bool = false,
+    pub on: bool = false,
+    pub text: str = "Unavailable",
+}
+
+pub struct WifiInfo {
+    pub exists: bool = false,
+    pub on: bool = false,
+    pub text: str = "Unavailable",
+}
+
+pub struct MediaInfo {
+    pub present: bool = false,
+    pub playing: bool = false,
+    pub title: str = "Unknown track",
+    pub artist: str = "",
+    pub art: str = "",
+    pub length_ms: u64 = 0u64,
+}
+
+@derive(Copy)
+pub struct PanelState {
+    pub deck_open: bool = false,
+    pub deck_tab: u32 = 0u32,
+    pub session: bool = false,
+}
+
+@derive(Copy)
+pub struct CpuSample {
+    pub total: u64 = 0u64,
+    pub idle: u64 = 0u64,
+}
+
+pub struct SystemInfo {
+    pub cpu: str = "—",
+    pub mem: str = "—",
+    pub temp: str = "—",
+}
+
+pub fn codepoint_str(cp: u32) -> str {
+    let out: str = ""
+    out.push_scalar(cp)
+    out
+}
+
+fn find_key(text: str, key: str) -> Option<u64> {
+    let pat: str = "\"${key}\""
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return .None }
+    .Some(pos)
+}
+
+pub fn json_string(text: str, key: str) -> Option<str> {
+    let pos: u64 = match find_key(text, key) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let pat_len: u64 = key.len() + 2u64
+    let n: u64 = text.len()
+    let p: u64 = pos + pat_len
+    while p < n && text.byte(p) != ':' { p += 1u64 }
+    if p >= n { return .None }
+    p += 1u64
+    while p < n {
+        let b: u8 = text.byte(p)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '[' { p += 1u64 } else { break }
+    }
+    if p >= n || text.byte(p) != '"' { return .None }
+    p += 1u64
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    while p < n {
+        let b: u8 = text.byte(p)
+        if b == '\\' && p + 1u64 < n {
+            out.push_byte(text.byte(p + 1u64))
+            p += 2u64
+            continue
+        }
+        if b == '"' {
+            return .Some(std.text.from_utf8_lossy(out.view_of()))
+        }
+        out.push_byte(b)
+        p += 1u64
+    }
+    .None
+}
+
+pub fn json_number_text(text: str, key: str) -> Option<str> {
+    let pos: u64 = match find_key(text, key) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let pat_len: u64 = key.len() + 2u64
+    let n: u64 = text.len()
+    let p: u64 = pos + pat_len
+    while p < n && text.byte(p) != ':' { p += 1u64 }
+    if p >= n { return .None }
+    p += 1u64
+    while p < n {
+        let b: u8 = text.byte(p)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '[' { p += 1u64 } else { break }
+    }
+    let start: u64 = p
+    while p < n {
+        let b: u8 = text.byte(p)
+        if (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E' { p += 1u64 } else { break }
+    }
+    if p <= start { return .None }
+    .Some(text[start..p].clone())
+}
+
+pub fn json_f64(text: str, key: str) -> Option<f64> {
+    let raw: str = match json_number_text(text, key) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => .None }
+    parsed
+}
+
+pub fn json_u64(text: str, key: str) -> Option<u64> {
+    let raw: str = match json_number_text(text, key) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed
+}
+
+pub fn default_palette() -> Palette { Palette {} }
+
+pub fn parse_palette(text: str) -> Palette {
+    let p: Palette = default_palette()
+    if json_string(text, "bg") is .Some(v) { p.bg = v }
+    if json_string(text, "fg") is .Some(v) { p.fg = v }
+    if json_string(text, "muted") is .Some(v) { p.muted = v }
+    if json_string(text, "accent") is .Some(v) { p.accent = v }
+    if json_string(text, "accent_fg") is .Some(v) { p.accent_fg = v }
+    if json_string(text, "err") is .Some(v) { p.alert = v }
+    if json_string(text, "surface") is .Some(v) { p.surface = v }
+    if json_string(text, "border") is .Some(v) { p.border = v }
+    if json_string(text, "pill_idle_text") is .Some(v) { p.pill_idle_text = v }
+    p
+}
+
+pub fn palette_theme_text(p: Palette) -> str {
+    "bg=${p.bg}\nfg=${p.fg}\nmuted=${p.muted}\naccent=${p.accent}\naccent_fg=${p.accent_fg}\nalert=${p.alert}\nsurface=${p.surface}\nborder=${p.border}\npill_idle_text=${p.pill_idle_text}\n"
+}
+
+pub fn parse_workspace(text: str) -> Option<str> {
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.starts_with("workspace ") {
+            let rest: str = t[10..t.len()]
+            let i: u64 = 0u64
+            while i < rest.len() && rest.byte(i) != ' ' && rest.byte(i) != '(' { i += 1u64 }
+            if i > 0u64 { return .Some(rest[0..i].clone()) }
+        }
+    }
+    .None
+}
+
+pub fn parse_workspace_id(text: str) -> u64 {
+    let s: str = match parse_workspace(text) {
+        .Some(v) => v,
+        .None => return 0u64,
+    }
+    try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+}
+
+pub fn parse_workspace_mask(text: str) -> str {
+    let mask: Vec<u8> = Vec.with_capacity(10u64)
+    for _ in 0..10u64 { mask.push('0') }
+    let current: u64 = 0u64
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.starts_with("workspace ") {
+            let rest: str = t[10..t.len()]
+            let i: u64 = 0u64
+            while i < rest.len() && rest.byte(i) != ' ' && rest.byte(i) != '(' { i += 1u64 }
+            let raw: str = rest[0..i].clone()
+            current = try { std.num.parse_u64(raw)? } catch {
+                std.Malformed { .. } => 0u64,
+                std.Overflow { .. } => 0u64,
+            }
+        } else if current >= 1u64 && current <= 10u64 && t.starts_with("windows:") {
+            let raw: str = t[8..t.len()].trim().clone()
+            let count: u64 = try { std.num.parse_u64(raw)? } catch {
+                std.Malformed { .. } => 0u64,
+                std.Overflow { .. } => 0u64,
+            }
+            if count > 0u64 { mask[current - 1u64] = '1' }
+        }
+    }
+    std.text.from_utf8_lossy(mask.view_of())
+}
+
+pub fn parse_volume(text: str) -> Option<(u64, bool)> {
+    if text.len() == 0u64 { return .None }
+    let line: str = text.lines()[0]
+    if !line.starts_with("Volume: ") { return .None }
+    let rest: str = line[8..line.len()]
+    let muted: bool = rest.contains("MUTED")
+    let num: str = rest.trim().clone()
+    let space: Option<u64> = first_space(num)
+    if space is .Some(pos) { num = num[0..pos].clone() }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(num)?) } catch { std.Malformed { .. } => .None }
+    match parsed {
+        .Some(v) => {
+            let pct: f64 = v * 100.0
+            let rounded: u64 = (pct + 0.5).to_u64()
+            .Some((rounded, muted))
+        },
+        .None => .None,
+    }
+}
+
+pub fn parse_mic_muted(text: str) -> Option<bool> {
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t == "Mute: yes" { return .Some(true) }
+        if t == "Mute: no" { return .Some(false) }
+    }
+    .None
+}
+
+fn first_space(s: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == ' ' || s.byte(i) == '\t' { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn parse_accent(text: str) -> str {
+    let t: str = text.trim().clone()
+    if t.len() == 0u64 { return "f9a959" }
+    t
+}
+
+pub fn parse_submap(text: str) -> str {
+    let t: str = text.trim().clone()
+    if t.len() == 0u64 || t == "default" { return "" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(t.len())
+    for i in 0..t.len() {
+        let b: u8 = t.byte(i)
+        if b >= 'a' && b <= 'z' { out.push_byte(b - 32u8) } else { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn weather_icon(code: u64, is_day: bool) -> str {
+    if code == 0u64 {
+        if is_day { return codepoint_str(0xF0599u32) }
+        return codepoint_str(0xF0594u32)
+    }
+    if code <= 2u64 {
+        if is_day { return codepoint_str(0xF0595u32) }
+        return codepoint_str(0xF0F31u32)
+    }
+    if code == 3u64 { return codepoint_str(0xF0590u32) }
+    if code <= 48u64 { return codepoint_str(0xF0591u32) }
+    if code <= 65u64 { return codepoint_str(0xF0597u32) }
+    if code <= 67u64 { return codepoint_str(0xF067Fu32) }
+    if code <= 77u64 { return codepoint_str(0xF0598u32) }
+    if code <= 82u64 { return codepoint_str(0xF0596u32) }
+    if code <= 86u64 { return codepoint_str(0xF0598u32) }
+    codepoint_str(0xF0593u32)
+}
+
+pub fn weather_description(code: u64) -> str {
+    match code {
+        0u64 => "Clear",
+        1u64 => "Mostly clear",
+        2u64 => "Partly cloudy",
+        3u64 => "Overcast",
+        45u64 => "Fog",
+        48u64 => "Freezing fog",
+        51u64 => "Light drizzle",
+        53u64 => "Drizzle",
+        55u64 => "Heavy drizzle",
+        56u64 | 57u64 => "Freezing drizzle",
+        61u64 => "Light rain",
+        63u64 => "Rain",
+        65u64 => "Heavy rain",
+        66u64 | 67u64 => "Freezing rain",
+        71u64 => "Light snow",
+        73u64 => "Snow",
+        75u64 => "Heavy snow",
+        77u64 => "Snow grains",
+        80u64 => "Light showers",
+        81u64 => "Showers",
+        82u64 => "Heavy showers",
+        85u64 => "Snow showers",
+        86u64 => "Heavy snow showers",
+        95u64 => "Thunderstorm",
+        96u64 | 99u64 => "Thunderstorm, hail",
+        _ => "Unknown",
+    }
+}
+
+fn round_temp(v: f64) -> str {
+    let r: i64 = if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+    "${r}°"
+}
+
+fn sun_hhmm(s: str) -> str {
+    if s.len() >= 16u64 { return s[11..16].clone() }
+    s.clone()
+}
+
+fn hhmm_minutes(s: str) -> i64 {
+    if s.len() < 5u64 { return 0i64 }
+    let h: i64 = try { std.num.parse_i64(s[0..2])? } catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }
+    let m: i64 = try { std.num.parse_i64(s[3..5])? } catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }
+    h * 60i64 + m
+}
+
+fn day_length_text(sunrise: str, sunset: str) -> str {
+    let a: i64 = hhmm_minutes(sunrise)
+    let b: i64 = hhmm_minutes(sunset)
+    let d: i64 = if b > a { b - a } else { 0i64 }
+    let h: i64 = d / 60i64
+    let m: i64 = d % 60i64
+    if m < 10i64 { "${h}h 0${m}m" } else { "${h}h ${m}m" }
+}
+
+pub fn parse_weather(text: str) -> Weather {
+    let w: Weather = Weather {}
+    if text.len() == 0u64 { return w }
+    let current_pos: u64 = text.find("\"current\":") ?? text.len()
+    let daily_pos: u64 = text.find("\"daily\":") ?? text.len()
+    if current_pos >= text.len() || daily_pos >= text.len() || daily_pos <= current_pos { return w }
+    let current_text: str = text[current_pos..daily_pos].clone()
+    let daily_text: str = text[daily_pos..text.len()].clone()
+    let temp_o: Option<f64> = json_f64(current_text, "temperature_2m")
+    let code_o: Option<u64> = json_u64(current_text, "weather_code")
+    if temp_o is .None || code_o is .None { return w }
+    let temp: f64 = temp_o ?? 0.0
+    let code: u64 = code_o ?? 0u64
+    let is_day: bool = (json_u64(current_text, "is_day") ?? 0u64) == 1u64
+    let high_v: f64 = json_f64(daily_text, "temperature_2m_max") ?? temp
+    let low_v: f64 = json_f64(daily_text, "temperature_2m_min") ?? temp
+    let rain_v: u64 = json_u64(daily_text, "precipitation_probability_max") ?? 0u64
+    let sunrise_raw: str = json_string(daily_text, "sunrise") ?? ""
+    let sunset_raw: str = json_string(daily_text, "sunset") ?? ""
+    w.ready = true
+    w.icon = weather_icon(code, is_day)
+    w.temp = round_temp(temp)
+    w.description = weather_description(code)
+    w.high = round_temp(high_v)
+    w.low = round_temp(low_v)
+    w.rain = "${rain_v}%"
+    w.sunrise = sun_hhmm(sunrise_raw)
+    w.sunset = sun_hhmm(sunset_raw)
+    w.daylight = day_length_text(sun_hhmm(sunrise_raw), sun_hhmm(sunset_raw))
+    w
+}
+
+pub fn parse_weather_location(text: str) -> (str, str) {
+    let lat_s: str = match json_number_text(text, "lat") { .Some(v) => v, .None => "51.465" }
+    let lon_s: str = match json_number_text(text, "lon") { .Some(v) => v, .None => "-0.195" }
+    (lat_s, lon_s)
+}
+
+pub fn parse_tailscale(text: str) -> TailscaleInfo {
+    let info: TailscaleInfo = TailscaleInfo { ready: true, up: false, state: 3u64, text: "Unavailable" }
+    if text.len() == 0u64 {
+        info.ready = false
+        info.text = "Unavailable"
+        return info
+    }
+    let state: str = match json_string(text, "BackendState") {
+        .Some(v) => v,
+        .None => "",
+    }
+    if state == "Running" {
+        info.up = true
+        info.state = 1u64
+        let ip: str = json_string(text, "TailscaleIPs") ?? ""
+        info.text = if ip.len() > 0u64 { "Up · ${ip}" } else { "Up" }
+    } else if state == "NeedsLogin" {
+        info.state = 2u64
+        info.text = "Logged out"
+    } else if state == "Stopped" {
+        info.state = 3u64
+        info.text = "Stopped"
+    } else if state == "Starting" {
+        info.state = 3u64
+        info.text = "Starting…"
+    } else if state.len() > 0u64 {
+        info.state = 3u64
+        info.text = state
+    }
+    info
+}
+
+pub fn parse_bluetooth(show: str, connected: str) -> BtInfo {
+    let info: BtInfo = BtInfo {}
+    if show.len() == 0u64 { return info }
+    info.exists = show.contains("Controller ") || show.contains("Powered:")
+    if !info.exists { return info }
+    for line in show.lines() {
+        let t: str = line.trim()
+        if t.starts_with("Powered:") {
+            info.on = t.ends_with("yes")
+        }
+    }
+    let name: str = connected_name(connected)
+    if !info.on { info.text = "Off" }
+    else if name.len() > 0u64 { info.text = name }
+    else { info.text = "On" }
+    info
+}
+
+fn connected_name(connected: str) -> str {
+    for line in connected.lines() {
+        let t: str = line.trim()
+        if t.starts_with("Device ") {
+            let rest: str = t[7..t.len()]
+            let sp: u64 = rest.find(" ") ?? rest.len()
+            if sp < rest.len() { return rest[sp + 1u64..rest.len()].trim().clone() }
+        }
+    }
+    ""
+}
+
+priv fn split_terse_fields(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < line.len() {
+        let b: u8 = line.byte(i)
+        if b == '\\' && i + 1u64 < line.len() {
+            cur.push_byte(line.byte(i + 1u64))
+            i += 2u64
+            continue
+        }
+        if b == ':' {
+            out.push(std.text.from_utf8_lossy(cur.view_of()))
+            cur.clear()
+            i += 1u64
+            continue
+        }
+        cur.push_byte(b)
+        i += 1u64
+    }
+    out.push(std.text.from_utf8_lossy(cur.view_of()))
+    out
+}
+
+pub fn parse_wifi(devices: str, radio: str) -> WifiInfo {
+    let info: WifiInfo = WifiInfo {}
+    for line in devices.lines() {
+        let t: str = line.trim()
+        let fields: Vec<str> = split_terse_fields(t)
+        if fields.len() >= 3u64 && fields[1] == "wifi" {
+            info.exists = true
+            let state: str = fields[2]
+            if state.starts_with("connected") {
+                if fields.len() >= 4u64 && fields[3].len() > 0u64 { info.text = fields[3].clone() }
+                else { info.text = "Connected" }
+            } else {
+                info.text = "Not connected"
+            }
+        }
+    }
+    if !info.exists { return info }
+    info.on = radio.trim() == "enabled"
+    if !info.on { info.text = "Off" }
+    info
+}
+
+pub fn list_mpris_dests(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(4u64)
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.starts_with("org.mpris.MediaPlayer2.") {
+            let sp: u64 = t.find(" ") ?? t.len()
+            out.push(t[0..sp].clone())
+        }
+    }
+    out
+}
+
+pub fn parse_cpu_sample(text: str) -> CpuSample {
+    let out: CpuSample = CpuSample {}
+    for line in text.lines() {
+        let t: str = line.trim()
+        if !t.starts_with("cpu ") { continue }
+        let vals: Vec<u64> = Vec.with_capacity(10u64)
+        let n: u64 = t.len()
+        let i: u64 = 0u64
+        while i < n && vals.len() < 10u64 {
+            while i < n && (t.byte(i) == ' ' || t.byte(i) == '\t') { i += 1u64 }
+            if i >= n { break }
+            let start: u64 = i
+            while i < n && t.byte(i) != ' ' && t.byte(i) != '\t' { i += 1u64 }
+            if start > 3u64 {
+                let raw: str = t[start..i].clone()
+                let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+                    std.Malformed { .. } => .None,
+                    std.Overflow { .. } => .None,
+                }
+                vals.push(parsed ?? 0u64)
+            }
+        }
+        if vals.len() >= 8u64 {
+            let total: u64 = 0u64
+            for k in 0..8u64 { total += vals[k] }
+            out.total = total
+            out.idle = vals[3] + vals[4]
+        }
+        return out
+    }
+    out
+}
+
+pub fn cpu_percent(prev: CpuSample, cur: CpuSample) -> u64 {
+    if cur.total <= prev.total { return 0u64 }
+    let dt: u64 = cur.total - prev.total
+    let di: u64 = if cur.idle >= prev.idle { cur.idle - prev.idle } else { 0u64 }
+    if di >= dt { return 0u64 }
+    ((dt - di) * 100u64 + dt / 2u64) / dt
+}
+
+pub fn parse_mem_percent(text: str) -> u64 {
+    let total: u64 = 0u64
+    let avail: u64 = 0u64
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.starts_with("MemTotal:") {
+            total = parse_first_u64(t) ?? 0u64
+        } else if t.starts_with("MemAvailable:") {
+            avail = parse_first_u64(t) ?? 0u64
+        }
+    }
+    if total == 0u64 || avail >= total { return 0u64 }
+    ((total - avail) * 100u64 + total / 2u64) / total
+}
+
+pub fn parse_temp_c(text: str) -> Option<str> {
+    let milli: u64 = parse_first_u64(text) ?? return .None
+    if milli == 0u64 { return .None }
+    let c: u64 = (milli + 500u64) / 1000u64
+    .Some("${c}°C")
+}
+
+pub fn parse_first_u64(text: str) -> Option<u64> {
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    while i < n && !(text.byte(i) >= '0' && text.byte(i) <= '9') { i += 1u64 }
+    if i >= n { return .None }
+    let start: u64 = i
+    while i < n && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1u64 }
+    let raw: str = text[start..i].clone()
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed
+}
+
+fn first_u64_after(text: str, key: str) -> Option<u64> {
+    let pat: str = "\"${key}\""
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return .None }
+    let p: u64 = pos + pat.len()
+    let n: u64 = text.len()
+    let start: u64 = p
+    let found: u64 = start
+    while found < n && !(text.byte(found) >= '0' && text.byte(found) <= '9') { found += 1u64 }
+    if found >= n { return .None }
+    let dstart: u64 = found
+    let dend: u64 = found
+    while dend < n && text.byte(dend) >= '0' && text.byte(dend) <= '9' { dend += 1u64 }
+    let raw: str = text[dstart..dend].clone()
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed
+}
+
+fn quoted_value_after(text: str, key: str) -> str {
+    let pat: str = "\"${key}\""
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return "" }
+    let n: u64 = text.len()
+    let p: u64 = pos + pat.len()
+    while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
+    if p < n && text.byte(p) == 's' && (p + 1u64 == n || text.byte(p + 1u64) == ' ' || text.byte(p + 1u64) == '\t') {
+        p += 1u64
+    } else if p + 1u64 < n && text.byte(p) == 'a' && text.byte(p + 1u64) == 's' {
+        p += 2u64
+        while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
+        let start: u64 = p
+        while p < n && text.byte(p) >= '0' && text.byte(p) <= '9' { p += 1u64 }
+        if p == start { return "" }
+        let parsed: Option<u64> = try { .Some(std.num.parse_u64(text[start..p])?) } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+        let count: u64 = match parsed { .Some(v) => v, .None => return "" }
+        if count == 0u64 { return "" }
+    } else {
+        return ""
+    }
+    while p < n && (text.byte(p) == ' ' || text.byte(p) == '\t') { p += 1u64 }
+    if p >= n || text.byte(p) != '"' { return "" }
+    p += 1u64
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    while p < n {
+        let b: u8 = text.byte(p)
+        if b == '\\' && p + 1u64 < n {
+            out.push_byte(text.byte(p + 1u64))
+            p += 2u64
+            continue
+        }
+        if b == '"' { break }
+        out.push_byte(b)
+        p += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_media(meta: str, status: str, dest: str) -> MediaInfo {
+    let info: MediaInfo = MediaInfo {}
+    if dest.len() == 0u64 { return info }
+    info.present = true
+    info.playing = status.contains("Playing")
+    let title: str = quoted_value_after(meta, "xesam:title")
+    let artist: str = quoted_value_after(meta, "xesam:artist")
+    if title.len() > 0u64 { info.title = title }
+    info.artist = artist
+    let raw_art: str = quoted_value_after(meta, "mpris:artUrl")
+    if raw_art.starts_with("file://") {
+        info.art = raw_art[7u64..raw_art.len()].clone()
+    } else if raw_art.len() > 0u64 && !raw_art.contains("://") {
+        info.art = raw_art
+    }
+    info.length_ms = first_u64_after(meta, "mpris:length") ?? 0u64
+    info
+}

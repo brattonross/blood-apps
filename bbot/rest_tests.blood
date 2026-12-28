@@ -1,0 +1,55 @@
+namespace bbot
+
+test "send_message posts to the channel messages endpoint" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v10/channels/123/messages", 200u16, r#"{"id":"1"}"#)
+        let api = Api { base_url: "https://discord.test/api/v10", authorization: "Bot test-token" }
+        send_message(api, 123u64, "hello")?
+    }
+}
+
+test "send_message maps HTTP errors to RestError.Http" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v10/channels/456/messages", 403u16, r#"{"message":"Missing Access"}"#)
+        let api = Api { base_url: "https://discord.test/api/v10", authorization: "Bot test-token" }
+        let matched: bool = try {
+            send_message(api, 456u64, "hello")?
+            false
+        } catch {
+            RestError.Http { status, body } => status == 403u16 && body.contains("Missing Access"),
+            RestError.Header { .. } | RestError.Request { .. } => false,
+        }
+        assert matched
+    }
+}
+
+test "send_message rejects invalid authorization header bytes locally" {
+    provide { http.Client.Stub(.empty()) } {
+        let api = Api { base_url: "https://discord.test/api/v10", authorization: "Bot bad\nheader" }
+        let matched: bool = try {
+            send_message(api, 1u64, "hello")?
+            false
+        } catch {
+            RestError.Header { .. } => true,
+            RestError.Http { .. } | RestError.Request { .. } => false,
+        }
+        assert matched
+    }
+}
+
+test "Api.from_config keeps the secret out of the base URL" {
+    let config = Config {
+        token: "secret-token",
+        intents: DEFAULT_INTENTS,
+        prefix: "!",
+        gateway_url: DEFAULT_GATEWAY_URL,
+        api_base: "https://discord.test/api/v10",
+        workers: 4u64,
+        queue_capacity: 1024u64,
+        poll_ms: 250u64,
+        shard: Option.None,
+    }
+    let api: Api = Api.from_config(config)
+    assert api.authorization == "Bot secret-token"
+    assert api.base_url == "https://discord.test/api/v10"
+}

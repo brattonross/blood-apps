@@ -1,0 +1,14 @@
+Package {
+    name: "bplay"
+    version: "0.1.0"
+    entry: "bplay.main"
+    deps: [Dep { name: "flac", source: .Path { path: "flac" }, caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["bplay_pcm_*"]
+        linux: Link {
+            c_sources: ["alsa_shim.c"]
+            libs: ["asound"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}

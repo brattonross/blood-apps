@@ -1,0 +1,204 @@
+namespace bplay
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bplay ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bplay ${VERSION_TRIPLE} — native FLAC playback for Blood
+
+usage: bplay [options] file.flac ...
+
+options:
+      --device NAME    ALSA device (default: default)
+      --volume N       gain 0-100 (default: 100)
+      --to-wav PATH    decode and write a WAV file instead of playing
+      --info           print stream information and exit
+  -h, --help           show this help
+  -v, --version        show the version
+
+With --to-wav, exactly one input file is accepted.
+"
+
+pub struct Options {
+    device: str = "default",
+    volume: u64 = 100,
+    to_wav: Option<str> = .None,
+    info: bool = false,
+    help: bool = false,
+    version: bool = false,
+    paths: Vec<str> = [],
+    error: Option<str> = .None,
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0
+    let positional_only: bool = false
+    while i < words.len() {
+        let a: str = words[i]
+        if !positional_only && a == "--" {
+            positional_only = true
+        } else if !positional_only && (a == "-h" || a == "--help") {
+            o.help = true
+        } else if !positional_only && (a == "-v" || a == "--version") {
+            o.version = true
+        } else if !positional_only && a == "--info" {
+            o.info = true
+        } else if !positional_only && (a == "--device" || a.starts_with("--device=")) {
+            let val: str = if a == "--device" {
+                i += 1
+                if i >= words.len() {
+                    o.error = .Some("--device needs a name")
+                    break
+                }
+                words[i].clone()
+            } else {
+                a[9..a.len()].clone()
+            }
+            if val.len() == 0 {
+                o.error = .Some("--device needs a name")
+                break
+            }
+            o.device = val
+        } else if !positional_only && (a == "--volume" || a.starts_with("--volume=")) {
+            let val: str = if a == "--volume" {
+                i += 1
+                if i >= words.len() {
+                    o.error = .Some("--volume needs a number from 0 to 100")
+                    break
+                }
+                words[i].clone()
+            } else {
+                a[9..a.len()].clone()
+            }
+            let parsed: Option<u64> = try {
+                .Some(std.num.parse_u64(val)?)
+            } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if parsed is .Some(v) && v <= 100u64 {
+                o.volume = v
+            } else {
+                o.error = .Some("--volume takes a number from 0 to 100")
+                break
+            }
+        } else if !positional_only && (a == "--to-wav" || a.starts_with("--to-wav=")) {
+            let val: str = if a == "--to-wav" {
+                i += 1
+                if i >= words.len() {
+                    o.error = .Some("--to-wav needs an output path")
+                    break
+                }
+                words[i].clone()
+            } else {
+                a[9..a.len()].clone()
+            }
+            if val.len() == 0 {
+                o.error = .Some("--to-wav needs an output path")
+                break
+            }
+            o.to_wav = .Some(val)
+        } else if !positional_only && a.starts_with("-") && a.len() > 1 {
+            o.error = .Some("unknown option: ${a}")
+            break
+        } else {
+            o.paths.push(a.clone())
+        }
+        i += 1
+    }
+    o
+}
+
+fn report_error(e: Error) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bplay: ${e.message}")
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, AlsaShim } {
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bplay: ${msg}")
+        std.sys.Stdio.eprintln("try 'bplay --help'")
+        return 2u8
+    }
+    if o.help { return write_stdout(HELP) }
+    if o.version { return write_stdout("${VERSION}\n") }
+    if o.paths.len() == 0 {
+        std.sys.Stdio.eprintln("bplay: no input files")
+        return 2u8
+    }
+    if o.to_wav is .Some(_) && o.paths.len() > 1u64 {
+        std.sys.Stdio.eprintln("bplay: --to-wav accepts exactly one input file")
+        return 2u8
+    }
+    let code: u8 = 0u8
+    let i: u64 = 0u64
+    while i < o.paths.len() {
+        let path: str = o.paths[i]
+        let loaded: Result<Clip, Error> = try { .Ok(load_path(path)?) } catch { e => .Err(e) }
+        let clip: Clip = match loaded {
+            .Ok(v) => v,
+            .Err(e) => {
+                report_error(e)
+                code = 1u8
+                i += 1u64
+                continue
+            },
+        }
+        let clip: Clip = clip
+        apply_gain(mut clip, o.volume)
+        if o.info {
+            std.sys.Stdio.write_out("${path}: ${clip.format.sample_rate} Hz, ${clip.format.channels} ch, ${clip.format.bits_per_sample}-bit, ${frame_count(clip)} frames\n") catch {
+                std.sys.IoError { .. } => code = 1u8,
+            }
+        } else if o.to_wav is .Some(out_path) {
+            let encoded: Result<Vec<u8>, Error> = try { .Ok(to_wav(clip)?) } catch { e => .Err(e) }
+            match encoded {
+                .Ok(wav) => {
+                    let wrote: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.write(out_path, wav)?) } catch { e => .Err(e) }
+                    match wrote {
+                        .Ok(()) => {
+                            std.sys.Stdio.write_out("bplay: wrote ${out_path}\n") catch {
+                                std.sys.IoError { .. } => code = 1u8,
+                            }
+                        },
+                        .Err(_) => {
+                            std.sys.Stdio.eprintln("bplay: cannot write ${out_path}")
+                            code = 1u8
+                        },
+                    }
+                },
+                .Err(e) => {
+                    report_error(e)
+                    code = 1u8
+                },
+            }
+        } else {
+            let played: Result<(), Error> = try { .Ok(play_clip(o.device, clip)?) } catch { e => .Err(e) }
+            match played {
+                .Ok(()) => (),
+                .Err(e) => {
+                    report_error(e)
+                    code = 1u8
+                },
+            }
+        }
+        i += 1u64
+    }
+    code
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, AlsaShim } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

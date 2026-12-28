@@ -1,0 +1,331 @@
+namespace bbot
+
+pub const GATEWAY_VERSION: u64 = 10u64
+
+pub const OP_DISPATCH: u64 = 0u64
+pub const OP_HEARTBEAT: u64 = 1u64
+pub const OP_IDENTIFY: u64 = 2u64
+pub const OP_RESUME: u64 = 6u64
+pub const OP_RECONNECT: u64 = 7u64
+pub const OP_INVALID_SESSION: u64 = 9u64
+pub const OP_HELLO: u64 = 10u64
+pub const OP_HEARTBEAT_ACK: u64 = 11u64
+
+pub const INTENT_GUILDS: u64 = 1u64 << 0u64
+pub const INTENT_GUILD_MESSAGES: u64 = 1u64 << 9u64
+pub const INTENT_DIRECT_MESSAGES: u64 = 1u64 << 12u64
+pub const INTENT_MESSAGE_CONTENT: u64 = 1u64 << 15u64
+pub const DEFAULT_INTENTS: u64 = INTENT_GUILDS | INTENT_GUILD_MESSAGES | INTENT_DIRECT_MESSAGES
+
+pub const CLOSE_NORMAL: u16 = 1000u16
+pub const CLOSE_RECONNECT: u16 = 4000u16
+
+@derive(std.Eq, std.Show)
+pub struct ProtocolError {
+    pub reason: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Message {
+    pub id: u64,
+    pub channel_id: u64,
+    pub guild_id: Option<u64>,
+    pub author_id: u64,
+    pub author_name: str,
+    pub author_bot: bool,
+    pub content: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Ready {
+    pub session_id: str,
+    pub resume_url: Option<str>,
+    pub user_id: u64,
+    pub username: str,
+}
+
+@derive(std.Eq, std.Show)
+pub enum Event {
+    Ready(Ready),
+    Resumed,
+    MessageCreate(Message),
+    Other { name: str },
+}
+
+@derive(std.Eq, std.Show)
+pub enum Frame {
+    Hello { heartbeat_interval_ms: u64 },
+    Heartbeat { seq: Option<u64> },
+    HeartbeatAck,
+    Dispatch { seq: Option<u64>, event: Event, name: str },
+    Reconnect,
+    InvalidSession { resumable: bool },
+    Unknown { op: u64 },
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct Shard {
+    pub id: u64,
+    pub total: u64,
+}
+
+@derive(std.Json)
+pub struct IdentifyProperties {
+    pub os: str,
+    pub browser: str,
+    pub device: str,
+}
+
+@derive(std.Json)
+pub struct IdentifyData {
+    pub token: str,
+    pub intents: u64,
+    pub properties: IdentifyProperties,
+    @std.Json(omit_empty: true) pub shard: Option<Vec<u64>> = Option.None,
+}
+
+@derive(std.Json)
+struct IdentifyPayload {
+    op: u64,
+    d: IdentifyData,
+}
+
+@derive(std.Json, Copy)
+struct HeartbeatPayload {
+    op: u64,
+    d: Option<u64>,
+}
+
+@derive(std.Json)
+struct ResumeData {
+    token: str,
+    session_id: str,
+    seq: u64,
+    event: str,
+}
+
+@derive(std.Json)
+struct ResumePayload {
+    op: u64,
+    d: ResumeData,
+}
+
+@derive(std.Eq, std.Show)
+pub enum CloseDecision {
+    Fatal { reason: str },
+    Resume { reason: str },
+    Identify { reason: str },
+}
+
+pub fn identify_properties() -> IdentifyProperties {
+    let os: str = match std.os.target() {
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+    IdentifyProperties { os, browser: "bbot", device: "bbot" }
+}
+
+pub fn encode_identify(token: str, intents: u64, shard: Option<Shard>) -> str {
+    let wire_shard: Option<Vec<u64>> = match shard {
+        .Some(value) => Option.Some([value.id, value.total]),
+        .None => Option.None,
+    }
+    let payload = IdentifyPayload {
+        op: OP_IDENTIFY,
+        d: IdentifyData {
+            token: token.clone(),
+            intents,
+            properties: identify_properties(),
+            shard: wire_shard,
+        },
+    }
+    std.json.encode(payload)
+}
+
+pub fn encode_heartbeat(seq: Option<u64>) -> str {
+    std.json.encode(HeartbeatPayload { op: OP_HEARTBEAT, d: seq })
+}
+
+pub fn encode_resume(token: str, session_id: str, seq: u64, event: str) -> str {
+    let payload = ResumePayload {
+        op: OP_RESUME,
+        d: ResumeData { token: token.clone(), session_id: session_id.clone(), seq, event: event.clone() },
+    }
+    std.json.encode(payload)
+}
+
+priv fn parse_snowflake(c: std.json.Cursor, key: str) -> u64 fails { ProtocolError } {
+    let raw: str = try { c.field(key)?.as_str()? } catch {
+        std.json.Bad { .. } => fail ProtocolError { reason: "missing or non-string snowflake field '$key'" },
+    }
+    let value: u64 = try { std.num.parse_u64(raw)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail ProtocolError { reason: "invalid snowflake in '$key'" },
+    }
+    value
+}
+
+priv fn decode_message(d: std.json.Cursor) -> Message fails { std.json.Bad, ProtocolError } {
+    let author = d.field("author")?
+    let guild: Option<u64> = match d.opt_str("guild_id")? {
+        .Some(raw) => {
+            let id: u64 = try { std.num.parse_u64(raw)? } catch {
+                std.Malformed { .. } | std.Overflow { .. } => fail ProtocolError { reason: "invalid snowflake in 'guild_id'" },
+            }
+            Option.Some(id)
+        },
+        .None => Option.None,
+    }
+    Message {
+        id: parse_snowflake(d, "id")?,
+        channel_id: parse_snowflake(d, "channel_id")?,
+        guild_id: guild,
+        author_id: parse_snowflake(author, "id")?,
+        author_name: author.opt_str("username")? ?? "",
+        author_bot: author.opt_bool("bot")? ?? false,
+        content: d.opt_str("content")? ?? "",
+    }
+}
+
+priv fn decode_ready(d: std.json.Cursor) -> Ready fails { std.json.Bad, ProtocolError } {
+    let user = d.field("user")?
+    Ready {
+        session_id: d.field("session_id")?.as_str()?,
+        resume_url: d.opt_str("resume_gateway_url")?,
+        user_id: parse_snowflake(user, "id")?,
+        username: user.opt_str("username")? ?? "",
+    }
+}
+
+priv fn decode_dispatch(name: str, d: std.json.Cursor) -> Event fails { std.json.Bad, ProtocolError } {
+    if name == "READY" {
+        Event.Ready(decode_ready(d)?)
+    } else if name == "RESUMED" {
+        Event.Resumed
+    } else if name == "MESSAGE_CREATE" {
+        Event.MessageCreate(decode_message(d)?)
+    } else {
+        Event.Other { name: name.clone() }
+    }
+}
+
+pub fn decode_frame(text: str) -> Frame fails { std.json.Bad, ProtocolError } {
+    let root = std.json.Cursor.new(text)
+    let op: u64 = root.field("op")?.as_u64()?
+    match op {
+        OP_DISPATCH => {
+            let name: str = root.field("t")?.as_str()?
+            let seq: Option<u64> = root.opt_u64("s")?
+            let event: Event = decode_dispatch(name, root.field("d")?)?
+            Frame.Dispatch { seq, event, name }
+        },
+        OP_HEARTBEAT => {
+            let seq: Option<u64> = match root.opt_field("d")? {
+                .None => Option.None,
+                .Some(value) => {
+                    if value.kind()? is .Null { Option.None } else { Option.Some(value.as_u64()?) }
+                },
+            }
+            Frame.Heartbeat { seq }
+        },
+        OP_HEARTBEAT_ACK => Frame.HeartbeatAck,
+        OP_RECONNECT => Frame.Reconnect,
+        OP_INVALID_SESSION => {
+            let resumable: bool = root.field("d")?.as_bool()?
+            Frame.InvalidSession { resumable }
+        },
+        OP_HELLO => {
+            let interval: u64 = root.field("d")?.field("heartbeat_interval")?.as_u64()?
+            if interval == 0u64 {
+                fail ProtocolError { reason: "hello heartbeat_interval must be positive" }
+            }
+            Frame.Hello { heartbeat_interval_ms: interval }
+        },
+        _ => Frame.Unknown { op },
+    }
+}
+
+pub fn close_decision(code: u16, reason: str) -> CloseDecision {
+    match code {
+        4004u16 => CloseDecision.Fatal { reason: "authentication failed (4004): check DISCORD_TOKEN" },
+        4010u16 => CloseDecision.Fatal { reason: "invalid shard (4010)" },
+        4011u16 => CloseDecision.Fatal { reason: "sharding required (4011): run one process per shard" },
+        4012u16 => CloseDecision.Fatal { reason: "invalid gateway API version (4012)" },
+        4013u16 => CloseDecision.Fatal { reason: "invalid gateway intents (4013)" },
+        4014u16 => CloseDecision.Fatal { reason: "disallowed gateway intents (4014): enable the privileged intent in the Developer Portal or change DISCORD_INTENTS" },
+        4006u16 => CloseDecision.Identify { reason: "session no longer valid (4006): starting a new session" },
+        4007u16 => CloseDecision.Identify { reason: "invalid session sequence (4007): starting a new session" },
+        4009u16 => CloseDecision.Identify { reason: "session timed out (4009): starting a new session" },
+        _ => {
+            if reason.len() > 0u64 {
+                CloseDecision.Resume { reason: "gateway closed ($code): $reason" }
+            } else {
+                CloseDecision.Resume { reason: "gateway closed ($code)" }
+            }
+        },
+    }
+}
+
+pub fn backoff_ms(attempt: u64, jitter_ms: u64) -> u64 {
+    let shift: u64 = if attempt > 5u64 { 5u64 } else { attempt }
+    let base: u64 = 1_000u64 << shift
+    let capped: u64 = if base > 30_000u64 { 30_000u64 } else { base }
+    capped + (jitter_ms % 500u64)
+}
+
+pub fn with_gateway_params(url: str) -> str {
+    if url.contains("v=") && url.contains("encoding=") { return url.clone() }
+    let out: str = std.text.with_capacity(url.len() + 24u64)
+    out.push(url)
+    if url.contains("?") {
+        if !(url.ends_with("?") || url.ends_with("&")) {
+            out.push("&")
+        }
+    } else if url.ends_with("/") {
+        out.push("?")
+    } else {
+        out.push("/?")
+    }
+    out.push("v=10&encoding=json")
+    out
+}
+
+pub fn first_heartbeat_delay_ms(interval_ms: u64, jitter_ms: u64) -> u64 {
+    let delay: u64 = jitter_ms % interval_ms
+    if delay == 0u64 { 1u64 } else { delay }
+}
+
+pub struct GatewaySession {
+    pub session_id: Option<str> = Option.None,
+    pub resume_url: Option<str> = Option.None,
+    pub last_seq: Option<u64> = Option.None,
+    pub last_event: str = "",
+    pub attempts: u64 = 0u64,
+}
+
+pub fn GatewaySession.new() -> GatewaySession {
+    GatewaySession {}
+}
+
+pub fn GatewaySession.can_resume(s: GatewaySession) -> bool {
+    s.session_id.is_some() && s.last_seq.is_some()
+}
+
+pub fn GatewaySession.clear(mut s: GatewaySession) {
+    s.session_id = Option.None
+    s.resume_url = Option.None
+    s.last_seq = Option.None
+    s.last_event = ""
+}
+
+pub fn GatewaySession.url(s: GatewaySession, base_url: str) -> str {
+    if GatewaySession.can_resume(s) {
+        match s.resume_url {
+            .Some(url) => with_gateway_params(url),
+            .None => with_gateway_params(base_url),
+        }
+    } else {
+        with_gateway_params(base_url)
+    }
+}

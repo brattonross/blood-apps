@@ -1,0 +1,15 @@
+Package {
+    name: "bcava"
+    version: "0.1.0"
+    entry: "bcava.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    ffi: Ffi {
+        symbols: ["bca_*"]
+        linux: Link {
+            c_sources: ["bcava_shim.c"]
+            libs: ["pulse-simple", "pulse", "pthread"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}

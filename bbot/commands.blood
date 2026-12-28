@@ -1,0 +1,87 @@
+namespace bbot
+
+pub const MAX_ECHO_BYTES: u64 = 1_900u64
+
+@derive(std.Eq, std.Show)
+pub struct CommandSpec {
+    pub name: str,
+    pub usage: str,
+    pub description: str,
+}
+
+pub fn command_specs() -> [CommandSpec; 4] {
+    [
+        CommandSpec { name: "ping", usage: "ping", description: "Check bot latency." },
+        CommandSpec { name: "help", usage: "help", description: "List available commands." },
+        CommandSpec { name: "echo", usage: "echo <text>", description: "Repeat text back without mentions." },
+        CommandSpec { name: "about", usage: "about", description: "Show bot information." },
+    ]
+}
+
+@derive(std.Eq, std.Show)
+pub enum Command {
+    Ping,
+    Help,
+    Echo { text: str },
+    About,
+}
+
+fn is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+pub fn parse_command(content: str, prefix: str) -> Option<Command> {
+    if prefix.len() == 0u64 { return Option.None }
+    let text: str = content.trim()
+    if !text.starts_with(prefix) { return Option.None }
+    let rest: str = text[prefix.len()..].trim()
+    if rest.len() == 0u64 { return Option.None }
+    let cut: u64 = loop (i: u64 = 0u64) {
+        if i >= rest.len() { break rest.len() }
+        if is_space(rest.byte(i)) { break i }
+        continue(i + 1u64)
+    }
+    let name: str = rest[0u64..cut]
+    let args: str = rest[cut..rest.len()].trim()
+    if name.eq_ignore_ascii_case("ping") {
+        Option.Some(Command.Ping)
+    } else if name.eq_ignore_ascii_case("help") {
+        Option.Some(Command.Help)
+    } else if name.eq_ignore_ascii_case("echo") {
+        Option.Some(Command.Echo { text: args.clone() })
+    } else if name.eq_ignore_ascii_case("about") {
+        Option.Some(Command.About)
+    } else {
+        Option.None
+    }
+}
+
+pub fn help_text(prefix: str) -> str {
+    let out: str = std.text.with_capacity(256u64)
+    out.push("Commands:\n")
+    let specs: [CommandSpec; 4] = command_specs()
+    for spec in specs {
+        out.push("`$prefix${spec.usage}` - ${spec.description}\n")
+    }
+    out
+}
+
+pub fn about_text(prefix: str) -> str {
+    "bbot is a Discord gateway bot written in Blood.\nType `${prefix}help` for the command list."
+}
+
+pub fn truncate_reply(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    if max_bytes <= 3u64 { return text[0u64..text.floor_char_boundary(max_bytes)].clone() }
+    let end: u64 = text.floor_char_boundary(max_bytes - 3u64)
+    let out: str = text[0u64..end].clone()
+    out.push("...")
+    out
+}
+
+pub fn echo_text(prefix: str, args: str) -> str {
+    if args.len() == 0u64 {
+        return "Usage: `${prefix}echo <text>`"
+    }
+    truncate_reply(args, MAX_ECHO_BYTES)
+}

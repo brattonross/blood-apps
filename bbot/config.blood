@@ -1,0 +1,132 @@
+namespace bbot
+
+pub const DEFAULT_GATEWAY_URL: str = "wss://gateway.discord.gg/?v=10&encoding=json"
+pub const DEFAULT_API_BASE: str = "https://discord.com/api/v10"
+pub const DEFAULT_PREFIX: str = "!"
+pub const DEFAULT_WORKERS: u64 = 4u64
+pub const DEFAULT_QUEUE_CAPACITY: u64 = 1024u64
+pub const DEFAULT_POLL_MS: u64 = 250u64
+pub const MAX_WORKERS: u64 = 64u64
+pub const MAX_QUEUE_CAPACITY: u64 = 4096u64
+
+@derive(std.Eq, std.Show)
+pub struct ConfigError {
+    pub message: str,
+}
+
+pub struct Config {
+    pub token: str,
+    pub intents: u64,
+    pub prefix: str,
+    pub gateway_url: str,
+    pub api_base: str,
+    pub workers: u64,
+    pub queue_capacity: u64,
+    pub poll_ms: u64,
+    pub shard: Option<Shard>,
+}
+
+fn env_text(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(raw) => {
+            let trimmed: str = raw.trim()
+            if trimmed.len() == 0u64 { fallback.clone() } else { trimmed.clone() }
+        },
+        .None => fallback.clone(),
+    }
+}
+
+fn env_u64(name: str, fallback: u64, min: u64, max: u64) -> u64 needs { std.sys.Env } fails { ConfigError } {
+    let raw: str = match std.sys.Env.var(name) {
+        .Some(value) => value.trim(),
+        .None => return fallback,
+    }
+    if raw.len() == 0u64 { return fallback }
+    let value: u64 = try { std.num.parse_u64(raw)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail ConfigError { message: "$name must be an unsigned integer" },
+    }
+    if value < min || value > max {
+        fail ConfigError { message: "$name must be between $min and $max" }
+    }
+    value
+}
+
+fn valid_token(token: str) -> bool {
+    if token.len() == 0u64 { return false }
+    for i in 0u64..token.len() {
+        let b: u8 = token.byte(i)
+        if b <= 32u8 || b >= 127u8 { return false }
+    }
+    true
+}
+
+fn env_shard() -> Option<Shard> needs { std.sys.Env } fails { ConfigError } {
+    let raw: str = match std.sys.Env.var("BBOT_SHARD") {
+        .Some(value) => value.trim(),
+        .None => return Option.None,
+    }
+    if raw.len() == 0u64 { return Option.None }
+    let parts: Vec<str> = raw.split("/")
+    if parts.len() != 2u64 {
+        fail ConfigError { message: "BBOT_SHARD must look like ID/TOTAL, for example 0/2" }
+    }
+    let id: u64 = try { std.num.parse_u64(parts[0])? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail ConfigError { message: "BBOT_SHARD id must be an unsigned integer" },
+    }
+    let total: u64 = try { std.num.parse_u64(parts[1])? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail ConfigError { message: "BBOT_SHARD total must be an unsigned integer" },
+    }
+    if total == 0u64 || total > 1024u64 {
+        fail ConfigError { message: "BBOT_SHARD total must be between 1 and 1024" }
+    }
+    if id >= total {
+        fail ConfigError { message: "BBOT_SHARD id must be smaller than total" }
+    }
+    if total == 1u64 { return Option.None }
+    Option.Some(Shard { id, total })
+}
+
+fn trim_trailing_slashes(text: str) -> str {
+    let end: u64 = text.len()
+    while end > 0u64 && text.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    text[0u64..end].clone()
+}
+
+pub fn Config.load() -> Config needs { std.sys.Env } fails { ConfigError } {
+    let token: str = match std.sys.Env.var("DISCORD_TOKEN") {
+        .Some(value) => value.trim().clone(),
+        .None => "",
+    }
+    if !valid_token(token) {
+        fail ConfigError { message: "DISCORD_TOKEN is missing or contains whitespace/control characters" }
+    }
+    let prefix: str = env_text("BBOT_PREFIX", DEFAULT_PREFIX)
+    if prefix.len() == 0u64 || prefix.len() > 16u64 {
+        fail ConfigError { message: "BBOT_PREFIX must be between 1 and 16 bytes" }
+    }
+    let api_base: str = trim_trailing_slashes(env_text("BBOT_API_BASE", DEFAULT_API_BASE))
+    if api_base.len() == 0u64 {
+        fail ConfigError { message: "BBOT_API_BASE must not be empty" }
+    }
+    Config {
+        token,
+        intents: env_u64("DISCORD_INTENTS", DEFAULT_INTENTS, 0u64, std.u64.MAX)?,
+        prefix,
+        gateway_url: env_text("BBOT_GATEWAY_URL", DEFAULT_GATEWAY_URL),
+        api_base,
+        workers: env_u64("BBOT_WORKERS", DEFAULT_WORKERS, 1u64, MAX_WORKERS)?,
+        queue_capacity: env_u64("BBOT_QUEUE_CAPACITY", DEFAULT_QUEUE_CAPACITY, 1u64, MAX_QUEUE_CAPACITY)?,
+        poll_ms: env_u64("BBOT_POLL_MS", DEFAULT_POLL_MS, 25u64, 5_000u64)?,
+        shard: env_shard()?,
+    }
+}
+
+pub fn Config.summary(c: Config) -> str {
+    let shard: str = match c.shard {
+        .Some(s) => " shard=${s.id}/${s.total}",
+        .None => "",
+    }
+    "workers=${c.workers} queue=${c.queue_capacity} poll=${c.poll_ms}ms intents=${c.intents}$shard gateway=${c.gateway_url}"
+}

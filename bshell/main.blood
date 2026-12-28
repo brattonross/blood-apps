@@ -1,0 +1,677 @@
+namespace bshell
+
+pub const VERSION_TRIPLE: str = "0.2.0"
+pub const VERSION: str = "bshell ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bshell ${VERSION_TRIPLE} — Wayland layer-shell desktop shell
+
+usage: bshell [options]
+       bshell ipc call TARGET FUNCTION [ARGS...]
+
+options:
+      --height N      bar height in pixels (default: 36)
+      --font NAME     font family and size (default: OpenMono 13)
+      --seconds N     exit after N seconds (0 = run forever)
+      --print         print the current status line and exit
+  -h, --help          show this help
+  -v, --version       show the version
+
+ipc targets:
+  calendar toggle|open|close
+  controls toggle|open|close
+  session toggle|open|close
+  media playPause|next|previous
+  mic toggle
+  weather refresh
+  shell closeAll
+"
+
+priv extern service BShellShim {
+    fn create(height: u32, font: [u8], accent: [u8], mut err: [u8]) -> Option<std.ffi.MutPtr<u8>> = "bsh_create";
+    fn set_theme(handle: std.ffi.MutPtr<u8>, theme: [u8]) = "bsh_set_theme";
+    fn set_workspaces(handle: std.ffi.MutPtr<u8>, active: i32, mask: [u8]) = "bsh_set_workspaces";
+    fn set_active_workspace(handle: std.ffi.MutPtr<u8>, active: i32) = "bsh_set_active_workspace";
+    fn set_submap(handle: std.ffi.MutPtr<u8>, submap: [u8]) = "bsh_set_submap";
+    fn set_clock(handle: std.ffi.MutPtr<u8>, clock: [u8], date_header: [u8]) = "bsh_set_clock";
+    fn set_battery(handle: std.ffi.MutPtr<u8>, visible: i32, icon: [u8], text: [u8]) = "bsh_set_battery";
+    fn set_panels(handle: std.ffi.MutPtr<u8>, deck_open: i32, deck_tab: i32, session: i32) = "bsh_set_panels";
+    fn set_weather(handle: std.ffi.MutPtr<u8>, icon: [u8], temp: [u8], desc: [u8], high: [u8], low: [u8], rain: [u8], sunrise: [u8], sunset: [u8], daylight: [u8]) = "bsh_set_weather";
+    fn set_audio(handle: std.ffi.MutPtr<u8>, volume: i32, muted: i32, mic_muted: i32) = "bsh_set_audio";
+    fn set_bluetooth(handle: std.ffi.MutPtr<u8>, exists: i32, on: i32, text: [u8]) = "bsh_set_bluetooth";
+    fn set_wifi(handle: std.ffi.MutPtr<u8>, exists: i32, on: i32, text: [u8]) = "bsh_set_wifi";
+    fn set_tailscale(handle: std.ffi.MutPtr<u8>, ready: i32, up: i32, state: i32, text: [u8]) = "bsh_set_tailscale";
+    fn set_media(handle: std.ffi.MutPtr<u8>, present: i32, playing: i32, title: [u8], artist: [u8], art: [u8]) = "bsh_set_media";
+    fn set_media_progress(handle: std.ffi.MutPtr<u8>, pos_ms: u64, len_ms: u64) = "bsh_set_media_progress";
+    fn set_system(handle: std.ffi.MutPtr<u8>, cpu: [u8], mem: [u8], temp: [u8]) = "bsh_set_system";
+    fn poll_event(handle: std.ffi.MutPtr<u8>) -> i64 = "bsh_poll_event";
+    fn spawn_async(cmd: [u8]) = "bsh_spawn_async";
+    fn ipc_send(msg: [u8]) -> i32 = "bsh_ipc_send";
+    fn pump(handle: std.ffi.MutPtr<u8>) -> i32 = "bsh_pump";
+    fn destroy(handle: std.ffi.MutPtr<u8>) = "bsh_destroy";
+}
+
+pub struct Options {
+    pub height: u32 = 36u32,
+    pub font: str = "OpenMono 13",
+    pub seconds: u64 = 0u64,
+    pub print_only: bool = false,
+    pub help: bool = false,
+    pub version: bool = false,
+    pub error: Option<str> = .None,
+}
+
+pub struct RuntimeState {
+    pub panels: PanelState = PanelState {},
+    pub bt_on: bool = false,
+    pub wifi_on: bool = false,
+    pub media_dest: str = "",
+    pub last_media_playing: bool = false,
+    pub last_weather_text: str = "",
+    pub palette_text: str = "",
+    pub weather_cache: str = "",
+    pub home: str = "",
+    pub cpu_prev: CpuSample = CpuSample {},
+    pub have_cpu: bool = false,
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "-h" || a == "--help" { o.help = true }
+        else if a == "-v" || a == "--version" { o.version = true }
+        else if a == "--print" { o.print_only = true }
+        else if a == "--height" || a.starts_with("--height=") {
+            let v: str = if a == "--height" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--height needs a number"); break }
+                words[i].clone()
+            } else { a[9..a.len()].clone() }
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(v)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+            match parsed {
+                .Some(n) if n >= 16u64 && n <= 256u64 => o.height = n.to_u32(),
+                _ => { o.error = .Some("--height takes 16..256"); break },
+            }
+        } else if a == "--font" || a.starts_with("--font=") {
+            let v: str = if a == "--font" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--font needs a name"); break }
+                words[i].clone()
+            } else { a[7..a.len()].clone() }
+            if v.len() == 0u64 { o.error = .Some("--font needs a name"); break }
+            o.font = v
+        } else if a == "--seconds" || a.starts_with("--seconds=") {
+            let v: str = if a == "--seconds" {
+                i += 1u64
+                if i >= words.len() { o.error = .Some("--seconds needs a number"); break }
+                words[i].clone()
+            } else { a[10..a.len()].clone() }
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(v)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+            match parsed {
+                .Some(n) => o.seconds = n,
+                .None => { o.error = .Some("--seconds needs a number"); break },
+            }
+        } else {
+            o.error = .Some("unknown argument: ${a}")
+            break
+        }
+        i += 1u64
+    }
+    o
+}
+
+fn read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn run_capture(program: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try { .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { e => .Err(e) }
+    let child: std.sys.IoChild = match child_res { .Ok(c) => c, .Err(_) => return "" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let errb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let io_res: Result<(), std.sys.IoError> = try {
+        child.close_stdin()
+        loop {
+            let n: u64 = child.read_stdout_some(mut out)?
+            if n == 0u64 { break }
+        }
+        loop {
+            let n: u64 = child.read_stderr_some(mut errb)?
+            if n == 0u64 { break }
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    match io_res {
+        .Ok(()) => (),
+        .Err(_) => { std.sys.IoChild.abort(move child); return "" },
+    }
+    let exit: Option<std.sys.Exit> = try { .Some(std.sys.IoChild.close_exit(move child)?) } catch { std.sys.IoError { .. } => .None }
+    let code_ok: bool = match exit { .Some(std.sys.Exit.Code { code }) => code == 0u8, _ => false }
+    if code_ok { std.text.from_utf8_lossy(out.view_of()) } else { "" }
+}
+
+fn spawn_async_cmd(cmd_text: str) needs { BShellShim } {
+    let b: Vec<u8> = std.bytes.of_str(cmd_text)
+    BShellShim.spawn_async(b.view_of())
+}
+
+fn home_env() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+fn runtime_dir() -> str needs { std.sys.Env } {
+    let d: Option<str> = std.sys.Env.var("XDG_RUNTIME_DIR")
+    match d {
+        .Some(v) => if v.len() > 0u64 { v } else { "/tmp" },
+        .None => "/tmp",
+    }
+}
+
+fn time_texts() -> (str, str) needs { std.sys.Clock } {
+    let now: std.time.Timestamp = std.sys.Clock.wall()
+    let dt_res: Result<std.time.DateTime, std.sys.IoError> = try { .Ok(std.time.local(now)?) } catch { e => .Err(e) }
+    match dt_res {
+        .Ok(dt) => {
+            let wd: str = std.time.format_civil(dt, "%a")
+            let day: str = std.time.format_civil(dt, "%e").trim().clone()
+            let mon: str = std.time.format_civil(dt, "%b")
+            let hm: str = std.time.format_civil(dt, "%H:%M")
+            let wdl: str = std.time.format_civil(dt, "%A")
+            let monl: str = std.time.format_civil(dt, "%B")
+            ("${wd} ${day} ${mon}  ${hm}", "${wdl}, ${day} ${monl}")
+        },
+        .Err(_) => ("", ""),
+    }
+}
+
+pub fn gather(mut left_out: str, mut center_out: str, mut right_out: str, mut date_out: str) needs { std.sys.Process, std.sys.Clock } {
+    let ws_text: str = run_capture("hyprctl", ["activeworkspace"])
+    let ws_num: Option<str> = parse_workspace(ws_text)
+    left_out = match ws_num {
+        .Some(n) => " ${n}",
+        .None => "",
+    }
+    let vol_text: str = run_capture("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"])
+    let vol: Option<(u64, bool)> = parse_volume(vol_text)
+    right_out = match vol {
+        .Some(v) => if v.1 { "vol ${v.0}% muted " } else { "vol ${v.0}% " },
+        .None => "",
+    }
+    let (bar_clock, date_header) = time_texts()
+    center_out = bar_clock
+    date_out = date_header
+}
+
+fn send_weather(handle: std.ffi.MutPtr<u8>, w: Weather) needs { BShellShim } {
+    let ib: Vec<u8> = std.bytes.of_str(w.icon)
+    let tb: Vec<u8> = std.bytes.of_str(w.temp)
+    let db: Vec<u8> = std.bytes.of_str(w.description)
+    let hb: Vec<u8> = std.bytes.of_str(w.high)
+    let lb: Vec<u8> = std.bytes.of_str(w.low)
+    let rb: Vec<u8> = std.bytes.of_str(w.rain)
+    let srb: Vec<u8> = std.bytes.of_str(w.sunrise)
+    let ssb: Vec<u8> = std.bytes.of_str(w.sunset)
+    let dlb: Vec<u8> = std.bytes.of_str(w.daylight)
+    BShellShim.set_weather(handle, ib.view_of(), tb.view_of(), db.view_of(), hb.view_of(), lb.view_of(), rb.view_of(), srb.view_of(), ssb.view_of(), dlb.view_of())
+}
+
+fn update_hypr(handle: std.ffi.MutPtr<u8>) needs { std.sys.Process, BShellShim } {
+    let active: u64 = parse_workspace_id(run_capture("hyprctl", ["activeworkspace"]))
+    let mask: str = parse_workspace_mask(run_capture("hyprctl", ["workspaces"]))
+    let mb: Vec<u8> = std.bytes.of_str(mask)
+    BShellShim.set_workspaces(handle, active.to_i32(), mb.view_of())
+    let submap: str = parse_submap(run_capture("hyprctl", ["submap"]))
+    let sb: Vec<u8> = std.bytes.of_str(submap)
+    BShellShim.set_submap(handle, sb.view_of())
+}
+
+fn update_clock(handle: std.ffi.MutPtr<u8>) needs { std.sys.Clock, BShellShim } {
+    let (bar_clock, date_header) = time_texts()
+    let cb: Vec<u8> = std.bytes.of_str(bar_clock)
+    let db: Vec<u8> = std.bytes.of_str(date_header)
+    BShellShim.set_clock(handle, cb.view_of(), db.view_of())
+}
+
+fn update_audio(handle: std.ffi.MutPtr<u8>) needs { std.sys.Process, BShellShim } {
+    let sink_opt: Option<(u64, bool)> = parse_volume(run_capture("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]))
+    let vol: u64 = 0u64
+    let muted: bool = false
+    match sink_opt {
+        .Some(v) => {
+            vol = v.0
+            muted = v.1
+        },
+        .None => return,
+    }
+    let mic_muted: bool = parse_mic_muted(run_capture("wpctl", ["get-volume", "@DEFAULT_AUDIO_SOURCE@"])) ?? false
+    BShellShim.set_audio(handle, vol.to_i32(), if muted { 1i32 } else { 0i32 }, if mic_muted { 1i32 } else { 0i32 })
+}
+
+fn update_tailscale(handle: std.ffi.MutPtr<u8>) needs { std.sys.Process, BShellShim } {
+    let ts: TailscaleInfo = parse_tailscale(run_capture("tailscale", ["status", "--json"]))
+    let tb: Vec<u8> = std.bytes.of_str(ts.text)
+    BShellShim.set_tailscale(handle, if ts.ready { 1i32 } else { 0i32 }, if ts.up { 1i32 } else { 0i32 }, ts.state.to_i32(), tb.view_of())
+}
+
+fn update_bluetooth(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Process, BShellShim } {
+    let show: str = run_capture("bluetoothctl", ["show"])
+    let connected: str = run_capture("bluetoothctl", ["devices", "Connected"])
+    let info: BtInfo = parse_bluetooth(show, connected)
+    let tb: Vec<u8> = std.bytes.of_str(info.text)
+    BShellShim.set_bluetooth(handle, if info.exists { 1i32 } else { 0i32 }, if info.on { 1i32 } else { 0i32 }, tb.view_of())
+    st.bt_on = info.on
+}
+
+fn update_wifi(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Process, BShellShim } {
+    let devices: str = run_capture("nmcli", ["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"])
+    let radio: str = run_capture("nmcli", ["radio", "wifi"])
+    let info: WifiInfo = parse_wifi(devices, radio)
+    let tb: Vec<u8> = std.bytes.of_str(info.text)
+    BShellShim.set_wifi(handle, if info.exists { 1i32 } else { 0i32 }, if info.on { 1i32 } else { 0i32 }, tb.view_of())
+    st.wifi_on = info.on
+}
+
+fn update_weather_cache(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Fs, BShellShim } {
+    let text: str = read_opt_text(st.weather_cache) ?? ""
+    if text.len() == 0u64 || text == st.last_weather_text { return }
+    let w: Weather = parse_weather(text)
+    st.last_weather_text = text
+    if !w.ready { return }
+    send_weather(handle, w)
+}
+
+fn trigger_weather_fetch(st: RuntimeState) needs { std.sys.Fs, BShellShim } {
+    let loc_text: str = read_opt_text("${st.home}/.config/theme/daylight.json") ?? ""
+    let (lat, lon) = parse_weather_location(loc_text)
+    let url: str = "https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&timezone=auto&forecast_days=1"
+    let cmd: str = "curl -sf --max-time 10 '${url}' -o '${st.weather_cache}'"
+    spawn_async_cmd(cmd)
+}
+
+fn update_palette(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Fs, BShellShim } {
+    let text: str = read_opt_text("${st.home}/.config/theme/palette.json") ?? ""
+    if text == st.palette_text { return }
+    let pal: Palette = parse_palette(text)
+    st.palette_text = text
+    let theme_text: str = palette_theme_text(pal)
+    let tb: Vec<u8> = std.bytes.of_str(theme_text)
+    BShellShim.set_theme(handle, tb.view_of())
+}
+
+fn mpris_player_props(dest: str) -> str needs { std.sys.Process } {
+    run_capture("busctl", ["--user", "get-property", dest.clone(), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus", "Metadata", "Position"])
+}
+
+fn update_media(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Process, BShellShim } {
+    let chosen: str = ""
+    let chosen_props: str = ""
+    let cached_valid: bool = false
+    let cached_props: str = ""
+    if st.media_dest.len() > 0u64 {
+        let p: str = mpris_player_props(st.media_dest)
+        let pl: Vec<str> = p.lines()
+        if pl.len() > 0u64 {
+            cached_valid = true
+            cached_props = p.clone()
+            if pl[0].contains("Playing") {
+                chosen = st.media_dest.clone()
+                chosen_props = p
+            }
+        }
+    }
+    if chosen.len() == 0u64 {
+        let list_text: str = run_capture("busctl", ["--user", "list", "--no-legend"])
+        let dests: Vec<str> = list_mpris_dests(list_text)
+        let i: u64 = 0u64
+        while i < dests.len() {
+            let d: str = dests[i]
+            let p: str = if cached_valid && d == st.media_dest { cached_props.clone() } else { mpris_player_props(d) }
+            let pl: Vec<str> = p.lines()
+            if pl.len() > 0u64 {
+                let sline: str = pl[0]
+                if sline.len() > 0u64 {
+                    if chosen.len() == 0u64 {
+                        chosen = d.clone()
+                        chosen_props = p.clone()
+                    }
+                    if sline.contains("Playing") {
+                        chosen = d.clone()
+                        chosen_props = p
+                        break
+                    }
+                }
+            }
+            i += 1u64
+        }
+    }
+    if chosen.len() == 0u64 && cached_valid {
+        chosen = st.media_dest.clone()
+        chosen_props = cached_props
+    }
+    if chosen.len() == 0u64 {
+        st.media_dest = ""
+        st.last_media_playing = false
+        let eb: Vec<u8> = std.bytes.of_str("")
+        BShellShim.set_media(handle, 0i32, 0i32, eb.view_of(), eb.view_of(), eb.view_of())
+        BShellShim.set_media_progress(handle, 0u64, 0u64)
+        return
+    }
+    let pl: Vec<str> = chosen_props.lines()
+    let status: str = if pl.len() > 0u64 { pl[0].clone() } else { "" }
+    let meta: str = if pl.len() > 1u64 { pl[1].clone() } else { "" }
+    let pos_line: str = if pl.len() > 2u64 { pl[2].clone() } else { "" }
+    let info: MediaInfo = parse_media(meta, status, chosen)
+    st.media_dest = chosen
+    let tb: Vec<u8> = std.bytes.of_str(info.title)
+    let ab: Vec<u8> = std.bytes.of_str(info.artist)
+    let rtb: Vec<u8> = std.bytes.of_str(info.art)
+    BShellShim.set_media(handle, if info.present { 1i32 } else { 0i32 }, if info.playing { 1i32 } else { 0i32 }, tb.view_of(), ab.view_of(), rtb.view_of())
+    if info.length_ms > 0u64 {
+        let pos_ms: u64 = parse_first_u64(pos_line) ?? 0u64
+        BShellShim.set_media_progress(handle, pos_ms, info.length_ms)
+    } else {
+        BShellShim.set_media_progress(handle, 0u64, 0u64)
+    }
+    st.last_media_playing = info.playing
+}
+
+fn read_cpu_temp() -> str needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/sys/class/hwmon")? } catch { std.sys.IoError { .. } => [] }
+    let fallback: str = ""
+    for e in entries {
+        let base: str = "/sys/class/hwmon/${e.name}"
+        let name: str = read_opt_text("${base}/name") ?? ""
+        let raw: str = read_opt_text("${base}/temp1_input") ?? ""
+        if raw.len() == 0u64 { continue }
+        let t: Option<str> = parse_temp_c(raw)
+        if t is .Some(v) {
+            if name.trim() == "k10temp" || name.trim() == "coretemp" { return v }
+            if fallback.len() == 0u64 { fallback = v }
+        }
+    }
+    fallback
+}
+
+fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut weather_refresh: bool) needs { std.sys.Process, BShellShim } {
+    let action: i64 = raw / 1000i64
+    let value: i32 = (raw % 1000i64).to_i32()
+    if action == 1i64 {
+        BShellShim.set_active_workspace(handle, value)
+        spawn_async_cmd("hyprctl dispatch 'hl.dsp.focus({ workspace = ${value} })'")
+    } else if action == 2i64 {
+        st.panels.deck_open = false
+        st.panels.session = false
+    } else if action == 3i64 {
+        if st.panels.deck_open {
+            st.panels.deck_open = false
+        } else {
+            st.panels.deck_open = true
+            st.panels.deck_tab = 0u32
+            st.panels.session = false
+        }
+    } else if action == 4i64 {
+        st.panels.deck_open = true
+        st.panels.deck_tab = 0u32
+        st.panels.session = false
+    } else if action == 5i64 {
+        if st.panels.deck_open && st.panels.deck_tab == 0u32 { st.panels.deck_open = false }
+    } else if action == 6i64 {
+        if st.panels.deck_open && st.panels.deck_tab == 1u32 {
+            st.panels.deck_open = false
+        } else {
+            st.panels.deck_open = true
+            st.panels.deck_tab = 1u32
+            st.panels.session = false
+        }
+    } else if action == 7i64 {
+        st.panels.deck_open = true
+        st.panels.deck_tab = 1u32
+        st.panels.session = false
+    } else if action == 8i64 {
+        if st.panels.deck_open && st.panels.deck_tab == 1u32 { st.panels.deck_open = false }
+    } else if action == 9i64 {
+        if st.panels.session { st.panels.session = false } else {
+            st.panels.session = true
+            st.panels.deck_open = false
+        }
+    } else if action == 10i64 {
+        st.panels.session = true
+        st.panels.deck_open = false
+    } else if action == 11i64 {
+        st.panels.session = false
+    } else if action == 12i64 {
+        weather_refresh = true
+    } else if action == 13i64 {
+        if st.bt_on { spawn_async_cmd("bluetoothctl power off") } else { spawn_async_cmd("bluetoothctl power on") }
+    } else if action == 14i64 {
+        if st.wifi_on { spawn_async_cmd("nmcli radio wifi off") } else { spawn_async_cmd("nmcli radio wifi on") }
+    } else if action == 15i64 {
+        spawn_async_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ ${value}%")
+        spawn_async_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0")
+    } else if action == 16i64 {
+        spawn_async_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle")
+    } else if action == 17i64 || action == 18i64 || action == 19i64 {
+        if st.media_dest.len() > 0u64 {
+            let method: str = if action == 17i64 { "Previous" } else if action == 18i64 { "PlayPause" } else { "Next" }
+            let _ = run_capture("gdbus", ["call", "--session", "--dest", st.media_dest.clone(), "--object-path", "/org/mpris/MediaPlayer2", "--method", "org.mpris.MediaPlayer2.Player.${method}"])
+        }
+    } else if action == 20i64 {
+        if value == 1i32 { spawn_async_cmd("hyprlock") }
+        else if value == 2i32 { spawn_async_cmd("hyprctl dispatch 'hl.dsp.exit()'") }
+        else if value == 3i32 { spawn_async_cmd("systemctl suspend") }
+        else if value == 4i32 { spawn_async_cmd("systemctl reboot") }
+        else if value == 5i32 { spawn_async_cmd("systemctl poweroff") }
+        st.panels.session = false
+    } else if action == 21i64 {
+        st.panels.deck_open = true
+        st.panels.deck_tab = value.to_u32()
+        st.panels.session = false
+    } else if action == 22i64 {
+        st.panels.deck_open = false
+    } else if action == 23i64 {
+        update_hypr(handle)
+    }
+}
+
+fn update_system(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Fs, BShellShim } {
+    let stat_text: str = read_opt_text("/proc/stat") ?? ""
+    let cur: CpuSample = parse_cpu_sample(stat_text)
+    let cpu_text: str = if st.have_cpu && cur.total > st.cpu_prev.total {
+        "${cpu_percent(st.cpu_prev, cur)}%"
+    } else if st.have_cpu {
+        "0%"
+    } else {
+        "—"
+    }
+    if cur.total > 0u64 {
+        st.cpu_prev = cur
+        st.have_cpu = true
+    }
+    let mem_text: str = read_opt_text("/proc/meminfo") ?? ""
+    let mem_pct: u64 = parse_mem_percent(mem_text)
+    let mem_s: str = if mem_text.len() > 0u64 { "${mem_pct}%" } else { "—" }
+    let temp_s: str = read_cpu_temp()
+    let cb: Vec<u8> = std.bytes.of_str(cpu_text)
+    let mb: Vec<u8> = std.bytes.of_str(mem_s)
+    let tb: Vec<u8> = std.bytes.of_str(temp_s)
+    BShellShim.set_system(handle, cb.view_of(), mb.view_of(), tb.view_of())
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+}
+
+fn run_ipc(words: Vec<str>) -> u8 needs { std.sys.Stdio, BShellShim } {
+    if words.len() < 4u64 || words[1] != "call" {
+        std.sys.Stdio.eprintln("bshell: usage: bshell ipc call TARGET FUNCTION [ARGS...]")
+        return 2u8
+    }
+    let msg: str = ""
+    let i: u64 = 2u64
+    while i < words.len() {
+        if i > 2u64 { msg.push(" ") }
+        msg.push(words[i])
+        i += 1u64
+    }
+    msg.push("\n")
+    let b: Vec<u8> = std.bytes.of_str(msg)
+    let rc: i32 = BShellShim.ipc_send(b.view_of())
+    if rc == 0i32 { 0u8 } else { 1u8 }
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, BShellShim } {
+    if words.len() > 0u64 && words[0] == "ipc" { return run_ipc(words) }
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bshell: ${msg}")
+        std.sys.Stdio.eprintln("try 'bshell --help'")
+        return 2u8
+    }
+    if o.help { return write_stdout(HELP) }
+    if o.version { return write_stdout("${VERSION}\n") }
+    if o.print_only {
+        let left: str = ""
+        let center: str = ""
+        let right: str = ""
+        let date_header: str = ""
+        gather(mut left, mut center, mut right, mut date_header)
+        return write_stdout("${left} | ${center} | ${right}\n")
+    }
+    let home: str = home_env()
+    let rt: str = runtime_dir()
+    let accent_path: str = "${home}/.config/hypr/accent-hex"
+    let accent: str = match read_opt_text(accent_path) {
+        .Some(v) => parse_accent(v),
+        .None => "f9a959",
+    }
+    let font: Vec<u8> = std.bytes.of_str(o.font)
+    let accent_bytes: Vec<u8> = std.bytes.of_str(accent)
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(256u64)
+    let created: Option<std.ffi.MutPtr<u8>> = BShellShim.create(o.height, font.view_of(), accent_bytes.view_of(), mut err.slice_mut(0u64, 256u64))
+    let handle: std.ffi.MutPtr<u8> = match created {
+        .Some(h) => h,
+        .None => {
+            let n: u64 = 0u64
+            while n < err.len() && err.view_of()[n] != 0u8 { n += 1u64 }
+            let msg: str = std.text.from_utf8_lossy(err.view_of()[0..n])
+            std.sys.Stdio.eprintln("bshell: ${msg}")
+            return 1u8
+        },
+    }
+    let st: RuntimeState = RuntimeState { home: home.clone(), weather_cache: "${rt}/bshell-weather.json" }
+    update_palette(handle, mut st)
+    update_hypr(handle)
+    update_clock(handle)
+    update_audio(handle)
+    update_tailscale(handle)
+    update_bluetooth(handle, mut st)
+    update_wifi(handle, mut st)
+    update_media(handle, mut st)
+    update_system(handle, mut st)
+    trigger_weather_fetch(st)
+    BShellShim.set_panels(handle, 0i32, 0i32, 0i32)
+
+    let start: u64 = std.perf.now_ns()
+    let limit_ns: u64 = o.seconds * 1_000_000_000u64
+    let next_hypr: u64 = start + 5_000_000_000u64
+    let next_clock: u64 = start + 1_000_000_000u64
+    let next_audio: u64 = start + 130_000_000u64
+    let next_media: u64 = start + 290_000_000u64
+    let next_slow: u64 = start + 900_000_000u64
+    let next_tailscale: u64 = start + 15_000_000_000u64
+    let next_bt: u64 = start + 1_100_000_000u64
+    let next_wifi: u64 = start + 2_300_000_000u64
+    let next_system: u64 = start + 700_000_000u64
+    let next_weather: u64 = std.perf.now_ns() + 900_000_000_000u64
+    let running: bool = true
+    while running {
+        if BShellShim.pump(handle) == 0i32 {
+            running = false
+            break
+        }
+        let now: u64 = std.perf.now_ns()
+        if limit_ns > 0u64 && now - start >= limit_ns {
+            running = false
+            break
+        }
+        let weather_refresh: bool = false
+        while true {
+            let raw: i64 = BShellShim.poll_event(handle)
+            if raw == 0i64 { break }
+            handle_event(mut st, handle, raw, mut weather_refresh)
+        }
+        if weather_refresh {
+            trigger_weather_fetch(st)
+            next_weather = now + 900_000_000_000u64
+        }
+        BShellShim.set_panels(handle,
+            if st.panels.deck_open { 1i32 } else { 0i32 },
+            if st.panels.deck_open { st.panels.deck_tab.to_i32() } else { 0i32 },
+            if st.panels.session { 1i32 } else { 0i32 })
+        if BShellShim.pump(handle) == 0i32 {
+            running = false
+            break
+        }
+        if now >= next_clock {
+            update_clock(handle)
+            next_clock = now + 1_000_000_000u64
+        }
+        if now >= next_hypr {
+            update_hypr(handle)
+            next_hypr = now + 5_000_000_000u64
+        }
+        if now >= next_audio {
+            update_audio(handle)
+            next_audio = now + 500_000_000u64
+        }
+        if now >= next_media {
+            update_media(handle, mut st)
+            let media_delay: u64 = if st.media_dest.len() > 0u64 && st.last_media_playing { 500_000_000u64 } else if st.media_dest.len() > 0u64 { 1_000_000_000u64 } else { 1_500_000_000u64 }
+            next_media = now + media_delay
+        }
+        if now >= next_tailscale {
+            update_tailscale(handle)
+            next_tailscale = now + 30_000_000_000u64
+        }
+        if now >= next_bt {
+            update_bluetooth(handle, mut st)
+            next_bt = now + 2_000_000_000u64
+        }
+        if now >= next_wifi {
+            update_wifi(handle, mut st)
+            next_wifi = now + 5_000_000_000u64
+        }
+        if now >= next_system {
+            update_system(handle, mut st)
+            next_system = now + 2_000_000_000u64
+        }
+        if now >= next_slow {
+            update_weather_cache(handle, mut st)
+            update_palette(handle, mut st)
+            next_slow = now + 2_000_000_000u64
+        }
+        if now >= next_weather {
+            trigger_weather_fetch(st)
+            next_weather = now + 900_000_000_000u64
+        }
+        std.sys.Clock.sleep(std.time.nanos(8_000_000u64))
+    }
+    BShellShim.destroy(handle)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess,
+        std.sys.Clock.Live, BShellShim,
+    } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

@@ -1,0 +1,72 @@
+namespace bcava
+
+test "options defaults and parsing" {
+    let o: Options = parse_options([])
+    assert o.error is .None && o.bars == 64u64 && o.rate == 44100u64 && o.fps == 30u64
+    assert o.frames == 0u64 && o.sensitivity == 150u64 && o.gravity == 90u64
+    let p: Options = parse_options(["--source", "sink.monitor", "--bars=32", "--fps", "60", "--frames", "5", "--text", "--sensitivity", "200", "--gravity=0"])
+    assert p.error is .None && p.source == "sink.monitor" && p.bars == 32u64 && p.fps == 60u64
+    assert p.frames == 5u64 && p.text && p.sensitivity == 200u64 && p.gravity == 0u64
+    assert parse_options(["--bogus"]).error is .Some(_)
+    assert parse_options(["--bars", "0"]).error is .Some(_)
+    assert parse_options(["--rate", "10"]).error is .Some(_)
+    assert parse_options(["--fps", "0"]).error is .Some(_)
+    assert parse_options(["--gravity", "101"]).error is .Some(_)
+}
+
+test "stdout write failure marks the frame loop failed" {
+    provide { std.sys.Stdio.Full } {
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64)
+        b.push_str("x")
+        let rc: u8 = 0u8
+        let ok: bool = emit_frame(b.view_of(), mut rc)
+        assert !ok && rc == 1u8
+    }
+}
+
+test "build_edges is monotonic and covers the spectrum" {
+    let edges: Vec<u64> = build_edges(44100u64, 64u64)
+    assert edges.len() == 65u64
+    assert edges[0] <= 2u64
+    for i in 1..edges.len() {
+        assert edges[i] > edges[i - 1u64]
+        assert edges[i] <= FFT_N / 2u64
+    }
+}
+
+test "silence produces zero bars" {
+    let edges: Vec<u64> = build_edges(44100u64, 64u64)
+    let re: Vec<f32> = []
+    let im: Vec<f32> = []
+    for _ in 0..FFT_N { re.push(0.0f32); im.push(0.0f32) }
+    let bars: Vec<u8> = compute_bars(re.view_of(), im.view_of(), edges.view_of(), 150u64)
+    assert bars.len() == 64u64
+    for v in bars { assert v == 0u8 }
+}
+
+test "a 1 kHz tone peaks in the bar covering its FFT bin" {
+    let edges: Vec<u64> = build_edges(44100u64, 64u64)
+    let win: Vec<f32> = audio.hann_window(FFT_N)
+    let re: Vec<f32> = []
+    let im: Vec<f32> = []
+    for i in 0..FFT_N {
+        let phase: f32 = (i.to_f32() * 1000.0f32 / 44100.0f32) - (i.to_f32() * 1000.0f32 / 44100.0f32).floor()
+        let s: f32 = std.f32.sin(6.2831853f32 * phase)
+        re.push(0.3f32 * s * win[i])
+        im.push(0.0f32)
+    }
+    audio.fft_radix2_inplace(mut re, mut im, FFT_N)
+    let bars: Vec<u8> = compute_bars(re.view_of(), im.view_of(), edges.view_of(), 150u64)
+    let bin: u64 = (1000u64 * FFT_N) / 44100u64
+    let want: u64 = 0u64
+    for b in 0..64u64 {
+        if edges[b] <= bin && bin < edges[b + 1u64] { want = b }
+    }
+    let best: u64 = 0u64
+    let best_idx: u64 = 0u64
+    for i in 0..bars.len() {
+        if bars[i].to_u64() > best { best = bars[i].to_u64(); best_idx = i }
+    }
+    assert best_idx == want
+    assert best > 40u64
+}

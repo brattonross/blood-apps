@@ -1,0 +1,131 @@
+namespace bplay
+
+pub struct Error {
+    pub message: str,
+}
+
+pub struct Clip {
+    pub format: flac.Format,
+    pub pcm_le: Vec<u8>,
+}
+
+priv fn flac_message(e: flac.Error) -> str {
+    match e {
+        .Truncated => "truncated FLAC stream",
+        .Malformed => "malformed FLAC stream",
+        .ChecksumMismatch => "FLAC checksum mismatch",
+        .Unsupported => "unsupported FLAC stream",
+        .OutputTooLarge => "decoded audio exceeds the size limit",
+        .InvalidInput => "invalid FLAC input",
+    }
+}
+
+pub fn load_flac(bytes: [u8]) -> Clip fails { Error } {
+    let probe_result: Result<flac.Info, flac.Error> = try { .Ok(flac.probe(bytes)?) } catch { e => .Err(e) }
+    let info: flac.Info = match probe_result {
+        .Ok(v) => v,
+        .Err(e) => fail Error { message: flac_message(e) },
+    }
+    let frame_result: Result<u64, flac.Error> = try { .Ok(info.format.frame_bytes()?) } catch { e => .Err(e) }
+    let frame_bytes: u64 = match frame_result {
+        .Ok(v) => v,
+        .Err(e) => fail Error { message: flac_message(e) },
+    }
+    let cap: u64 = if info.samples_per_channel > 0u64 {
+        if info.samples_per_channel > std.u64.MAX / frame_bytes {
+            fail Error { message: "decoded audio size overflows" }
+        }
+        info.samples_per_channel * frame_bytes
+    } else {
+        1_073_741_824u64
+    }
+    let decode_result: Result<flac.Audio, flac.Error> = try { .Ok(flac.decode(bytes, cap)?) } catch { e => .Err(e) }
+    let audio: flac.Audio = match decode_result {
+        .Ok(v) => v,
+        .Err(e) => fail Error { message: flac_message(e) },
+    }
+    Clip { format: audio.format, pcm_le: audio.pcm_le }
+}
+
+pub fn load_path(path: str) -> Clip needs { std.sys.Fs } fails { Error } {
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => fail Error { message: "cannot read ${path}" },
+    }
+    load_flac(bytes.view_of())?
+}
+
+pub fn frame_count(clip: Clip) -> u64 {
+    let channels: u64 = clip.format.channels.to_u64()
+    let sample_bytes: u64 = clip.format.bits_per_sample.to_u64() / 8u64
+    let frame_bytes: u64 = channels * sample_bytes
+    if frame_bytes == 0u64 { 0u64 } else { clip.pcm_le.len() / frame_bytes }
+}
+
+priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn apply_gain(mut clip: Clip, volume: u64) {
+    if volume >= 100u64 { return }
+    let gain: f32 = volume.to_f32() / 100.0f32
+    let channels: u64 = clip.format.channels.to_u64()
+    let sample_bytes: u64 = clip.format.bits_per_sample.to_u64() / 8u64
+    let frame_bytes: u64 = channels * sample_bytes
+    let len: u64 = clip.pcm_le.len()
+    if frame_bytes == 0u64 || len % frame_bytes != 0u64 { return }
+    let frames: u64 = len / frame_bytes
+    if sample_bytes == 2u64 {
+        for f in 0..frames {
+            for c in 0..channels {
+                let at: u64 = f * frame_bytes + c * 2u64
+                let s: i32 = std.bytes.load_i16_le(clip.pcm_le.view_of(), at).to_i32()
+                let v: i32 = clamp_i32((s.to_f32() * gain).to_i32(), -32768, 32767)
+                clip.pcm_le[at] = (v & 255).to_u8()
+                clip.pcm_le[at + 1u64] = ((v >> 8) & 255).to_u8()
+            }
+        }
+    } else if sample_bytes == 3u64 {
+        for f in 0..frames {
+            for c in 0..channels {
+                let at: u64 = f * frame_bytes + c * 3u64
+                let s: i32 = std.bytes.load_i24_le(clip.pcm_le.view_of(), at)
+                let v: i32 = clamp_i32((s.to_f32() * gain).to_i32(), -8388608, 8388607)
+                clip.pcm_le[at] = (v & 255).to_u8()
+                clip.pcm_le[at + 1u64] = ((v >> 8) & 255).to_u8()
+                clip.pcm_le[at + 2u64] = ((v >> 16) & 255).to_u8()
+            }
+        }
+    }
+}
+
+pub fn to_wav(clip: Clip) -> Vec<u8> fails { Error } {
+    if clip.format.bits_per_sample != 16u8 && clip.format.bits_per_sample != 24u8 {
+        fail Error { message: "WAV output supports 16-bit and 24-bit PCM" }
+    }
+    let data_len: u64 = clip.pcm_le.len()
+    if data_len > 4_294_967_259u64 {
+        fail Error { message: "audio is too large for a WAV file" }
+    }
+    let channels: u16 = clip.format.channels.to_u16()
+    let bits: u16 = clip.format.bits_per_sample.to_u16()
+    let block_align: u16 = channels * (bits / 8u16)
+    let byte_rate: u32 = clip.format.sample_rate * block_align.to_u32()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(44u64 + data_len)
+    out.push_str("RIFF")
+    out.push_u32_le((36u64 + data_len).to_u32())
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(1u16)
+    out.push_u16_le(channels)
+    out.push_u32_le(clip.format.sample_rate)
+    out.push_u32_le(byte_rate)
+    out.push_u16_le(block_align)
+    out.push_u16_le(bits)
+    out.push_str("data")
+    out.push_u32_le(data_len.to_u32())
+    out.push_bytes(clip.pcm_le.view_of())
+    out.into_vec()
+}

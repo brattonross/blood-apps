@@ -1,0 +1,424 @@
+namespace bbot
+
+const SEND_TIMEOUT_MS: u64 = 5_000u64
+const CONNECT_TIMEOUT_MS: u64 = 15_000u64
+const CLOSE_TIMEOUT_MS: u64 = 1_000u64
+const RECONNECT_CLOSE_TIMEOUT_MS: u64 = 750u64
+const SLEEP_SLICE_MS: u64 = 50u64
+
+@derive(std.Eq, std.Show)
+pub enum GatewayExit {
+    Stopped,
+    Fatal { reason: str },
+}
+
+enum ConnOutcome {
+    Shutdown,
+    Fatal { reason: str },
+    Reconnect { resume: bool, delay_ms: u64, reason: str },
+    Interrupted { reason: str },
+}
+
+@derive(Copy)
+struct ConnRuntime {
+    heartbeat_ms: u64 = 0u64,
+    next_heartbeat_ns: u64 = 0u64,
+    awaiting_ack: bool = false,
+    hello: bool = false,
+}
+
+enum WaitOutcome {
+    Event { event: Option<http.WsEvent> },
+    Timeout,
+    Failed { reason: str },
+}
+
+fn add_ms(now: u64, ms: u64) -> u64 {
+    let delta: u64 = if ms > std.u64.MAX / 1_000_000u64 { std.u64.MAX } else { ms * 1_000_000u64 }
+    if delta > std.u64.MAX - now { std.u64.MAX } else { now + delta }
+}
+
+fn random_below(limit: u64) -> u64 needs { std.sys.Random } {
+    if limit <= 1u64 { return 0u64 }
+    let raw: Vec<u8> = try { std.sys.Random.bytes(8u64)? } catch {
+        std.os.Errno { .. } => return 0u64,
+    }
+    if raw.len() < 8u64 { return 0u64 }
+    std.bytes.load_u64_be(raw.view_of(), 0u64) % limit
+}
+
+fn check_shutdown(watcher: std.sys.SignalWatcher, stop: Atomic<bool>) -> bool
+    needs { std.sys.Signals, std.sys.Stdio } {
+    if stop.load(std.sync.Ordering.Acquire) { return true }
+    let poll: Result<Option<std.sys.Signal>, std.sys.IoError> = try {
+        Result.Ok(std.sys.Signals.try_recv(watcher)?)
+    } catch {
+        err => Result.Err(err),
+    }
+    match move poll {
+        .Ok(signal) => match signal {
+            .Some(sig) => {
+                std.sys.Stdio.eprintln("bbot: received ${sig}, shutting down")
+                stop.store(true, std.sync.Ordering.Release)
+                true
+            },
+            .None => false,
+        },
+        .Err(err) => {
+            std.sys.Stdio.eprintln("bbot: signal watcher failed: $err")
+            stop.store(true, std.sync.Ordering.Release)
+            true
+        },
+    }
+}
+
+fn sleep_interruptible(ms: u64, watcher: std.sys.SignalWatcher, stop: Atomic<bool>) -> bool
+    needs { std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    let remaining: u64 = ms
+    while remaining > 0u64 {
+        if check_shutdown(watcher, stop) { return true }
+        let step: u64 = if remaining > SLEEP_SLICE_MS { SLEEP_SLICE_MS } else { remaining }
+        std.sys.Clock.sleep(std.time.millis(step.to_i64()))
+        remaining -= step
+    }
+    check_shutdown(watcher, stop)
+}
+
+fn describe_conn_error(err: http.WsConnError) -> str {
+    let out: str = ""
+    err.show(mut out)
+    out
+}
+
+fn decode_gateway_text(text: str) -> Option<Frame> needs { std.sys.Stdio } {
+    try { Option.Some(decode_frame(text)?) } catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("bbot: ignored malformed gateway JSON")
+            Option.None
+        },
+        ProtocolError { reason } => {
+            std.sys.Stdio.eprintln("bbot: ignored invalid gateway payload: $reason")
+            Option.None
+        },
+    }
+}
+
+fn send_gateway_text(mut conn: http.WsConn, text: str) -> Result<(), http.WsConnError>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), SEND_TIMEOUT_MS)
+    try {
+        conn.send_text(text, deadline)?
+        Result.Ok(())
+    } catch {
+        err => Result.Err(err),
+    }
+}
+
+fn run_connection(
+    move conn: http.WsConn,
+    config: Config,
+    mut session: GatewaySession,
+    sink: std.sync.Sink<Job>,
+    watcher: std.sys.SignalWatcher,
+    stop: Atomic<bool>,
+) -> ConnOutcome
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
+    let runtime = ConnRuntime {}
+    let outcome: ConnOutcome = ConnOutcome.Shutdown
+    let done: bool = false
+    let dropped: u64 = 0u64
+
+    while !done {
+        if check_shutdown(watcher, stop) {
+            outcome = ConnOutcome.Shutdown
+            break
+        }
+
+        let now: u64 = std.sys.Clock.now()
+        if runtime.hello && now >= runtime.next_heartbeat_ns {
+            if runtime.awaiting_ack {
+                outcome = ConnOutcome.Reconnect { resume: true, delay_ms: 0u64, reason: "heartbeat ACK timed out" }
+                break
+            }
+            let payload: str = encode_heartbeat(session.last_seq)
+            match send_gateway_text(mut conn, payload) {
+                .Ok(_) => {
+                    runtime.awaiting_ack = true
+                    runtime.next_heartbeat_ns = add_ms(now, runtime.heartbeat_ms)
+                },
+                .Err(err) => {
+                    outcome = ConnOutcome.Interrupted { reason: "heartbeat send failed: ${describe_conn_error(err)}" }
+                    break
+                },
+            }
+        }
+
+        let poll_deadline: u64 = add_ms(now, config.poll_ms)
+        let deadline: u64 = if runtime.hello && runtime.next_heartbeat_ns < poll_deadline {
+            runtime.next_heartbeat_ns
+        } else {
+            poll_deadline
+        }
+        let safe_deadline: u64 = if deadline <= now { add_ms(now, 1u64) } else { deadline }
+        let waited: WaitOutcome = try {
+            WaitOutcome.Event { event: conn.next_event(safe_deadline)? }
+        } catch {
+            http.WsConnError.Transport(http.FetchError.Timeout {}) => WaitOutcome.Timeout,
+            err => WaitOutcome.Failed { reason: describe_conn_error(err) },
+        }
+        let next: Option<http.WsEvent> = match move waited {
+            WaitOutcome.Event { event } => event,
+            WaitOutcome.Timeout => continue,
+            WaitOutcome.Failed { reason } => {
+                if check_shutdown(watcher, stop) {
+                    outcome = ConnOutcome.Shutdown
+                } else {
+                    outcome = ConnOutcome.Interrupted { reason: "gateway read failed: $reason" }
+                }
+                break
+            },
+        }
+        let ws_event: http.WsEvent = match move next {
+            .Some(value) => value,
+            .None => {
+                outcome = ConnOutcome.Interrupted { reason: "gateway connection ended" }
+                break
+            },
+        }
+
+        match move ws_event {
+            http.WsEvent.Message(http.WsMessage.Text(text)) => {
+                let decoded: Option<Frame> = decode_gateway_text(text)
+                let frame: Frame = match move decoded {
+                    .Some(value) => value,
+                    .None => continue,
+                }
+                match move frame {
+                    Frame.Hello { heartbeat_interval_ms } => {
+                        runtime.hello = true
+                        runtime.heartbeat_ms = heartbeat_interval_ms
+                        runtime.awaiting_ack = false
+                        let jitter: u64 = random_below(heartbeat_interval_ms)
+                        let delay: u64 = first_heartbeat_delay_ms(heartbeat_interval_ms, jitter)
+                        runtime.next_heartbeat_ns = add_ms(std.sys.Clock.now(), delay)
+                        if GatewaySession.can_resume(session) {
+                            let session_id: str = match session.session_id {
+                                .Some(value) => value.clone(),
+                                .None => "",
+                            }
+                            let payload: str = encode_resume(
+                                config.token,
+                                session_id,
+                                session.last_seq ?? 0u64,
+                                session.last_event,
+                            )
+                            match send_gateway_text(mut conn, payload) {
+                                .Ok(_) => std.sys.Stdio.eprintln("bbot: gateway hello, resuming session"),
+                                .Err(err) => {
+                                    outcome = ConnOutcome.Interrupted { reason: "resume send failed: ${describe_conn_error(err)}" }
+                                    break
+                                },
+                            }
+                        } else {
+                            let payload: str = encode_identify(config.token, config.intents, config.shard)
+                            match send_gateway_text(mut conn, payload) {
+                                .Ok(_) => std.sys.Stdio.eprintln("bbot: gateway hello, identifying"),
+                                .Err(err) => {
+                                    outcome = ConnOutcome.Interrupted { reason: "identify send failed: ${describe_conn_error(err)}" }
+                                    break
+                                },
+                            }
+                        }
+                    },
+                    Frame.Heartbeat { seq: _ } => {
+                        let payload: str = encode_heartbeat(session.last_seq)
+                        match send_gateway_text(mut conn, payload) {
+                            .Ok(_) => runtime.awaiting_ack = true,
+                            .Err(err) => {
+                                outcome = ConnOutcome.Interrupted { reason: "heartbeat send failed: ${describe_conn_error(err)}" }
+                                break
+                            },
+                        }
+                    },
+                    Frame.HeartbeatAck => runtime.awaiting_ack = false,
+                    Frame.Reconnect => {
+                        outcome = ConnOutcome.Reconnect { resume: true, delay_ms: 0u64, reason: "gateway requested reconnect (op 7)" }
+                        break
+                    },
+                    Frame.InvalidSession { resumable } => {
+                        let delay: u64 = 1_000u64 + random_below(4_001u64)
+                        outcome = ConnOutcome.Reconnect {
+                            resume: resumable,
+                            delay_ms: delay,
+                            reason: if resumable { "gateway invalidated the session, resuming" } else { "gateway invalidated the session, identifying again" },
+                        }
+                        break
+                    },
+                    Frame.Dispatch { seq, event, name } => {
+                        match seq {
+                            .Some(value) => session.last_seq = Option.Some(value),
+                            .None => (),
+                        }
+                        session.last_event = name
+                        match move event {
+                            Event.Ready(ready) => {
+                                std.sys.Stdio.eprintln("bbot: ready as ${ready.username} (${ready.user_id})")
+                                session.session_id = Option.Some(ready.session_id)
+                                session.resume_url = ready.resume_url
+                                session.attempts = 0u64
+                            },
+                            Event.Resumed => {
+                                std.sys.Stdio.eprintln("bbot: session resumed")
+                                session.attempts = 0u64
+                            },
+                            Event.MessageCreate(message) => {
+                                if !message.author_bot {
+                                    let job = Job { message, received_ns: std.sys.Clock.now() }
+                                    match sink.try_send(job) {
+                                        .Ok(_) => (),
+                                        .Err(_) => {
+                                            dropped += 1u64
+                                            if dropped == 1u64 || dropped % 100u64 == 0u64 {
+                                                std.sys.Stdio.eprintln("bbot: worker queue full, dropped ${dropped} message(s)")
+                                            }
+                                        },
+                                    }
+                                }
+                            },
+                            Event.Other { name: _ } => (),
+                        }
+                    },
+                    Frame.Unknown { op: _ } => (),
+                }
+            },
+            http.WsEvent.Closed(closed) => {
+                match closed {
+                    http.WsClosed.Clean(close) => {
+                        let (code, reason): (u16, str) = match close {
+                            http.WsClose.NoStatus => (0u16, ""),
+                            http.WsClose.Status { code, reason } => (code, reason.clone()),
+                        }
+                        match close_decision(code, reason) {
+                            CloseDecision.Fatal { reason } => outcome = ConnOutcome.Fatal { reason },
+                            CloseDecision.Resume { reason } => outcome = ConnOutcome.Reconnect { resume: true, delay_ms: 0u64, reason },
+                            CloseDecision.Identify { reason } => outcome = ConnOutcome.Reconnect { resume: false, delay_ms: 0u64, reason },
+                        }
+                    },
+                    http.WsClosed.Abnormal => {
+                        outcome = ConnOutcome.Interrupted { reason: "gateway connection closed abnormally" }
+                    },
+                }
+                break
+            },
+            http.WsEvent.Message(http.WsMessage.Binary(_)) => (),
+            http.WsEvent.Ping(_) => (),
+            http.WsEvent.Pong(_) => (),
+            http.WsEvent.Opened { protocol: _ } => (),
+        }
+    }
+
+    let closing: bool = outcome is ConnOutcome.Shutdown
+    let close: http.WsClose = if closing {
+        http.WsClose.Status { code: CLOSE_NORMAL, reason: "shutdown" }
+    } else {
+        http.WsClose.Status { code: CLOSE_RECONNECT, reason: "reconnect" }
+    }
+    http.WsConn.close(move conn, close, if closing { CLOSE_TIMEOUT_MS } else { RECONNECT_CLOSE_TIMEOUT_MS })
+    outcome
+}
+
+fn run_gateway_inner(
+    sink: std.sync.Sink<Job>,
+    config: Config,
+    watcher: std.sys.SignalWatcher,
+    stop: Atomic<bool>,
+) -> GatewayExit
+    needs {
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Random,
+        std.sys.TlsRoots,
+        std.sys.Stdio,
+        std.sys.Signals,
+        http.HostLookup,
+    } {
+    let session = GatewaySession.new()
+    loop {
+        if check_shutdown(watcher, stop) { return GatewayExit.Stopped }
+        let url: str = GatewaySession.url(session, config.gateway_url)
+        let dial = http.WsDialConfig {
+            connect_timeout_ms: CONNECT_TIMEOUT_MS,
+            client: http.WsClientConfig { max_frame_bytes: 4_194_304u64, max_message_bytes: 16_777_216u64 },
+        }
+        let connected: Result<http.WsConn, http.WsConnError> = try {
+            Result.Ok(http.WsConn.connect(url, [], Option.None, dial)?)
+        } catch {
+            err => Result.Err(err),
+        }
+        let conn: http.WsConn = match move connected {
+            .Ok(value) => value,
+            .Err(err) => {
+                match err {
+                    http.WsConnError.Protocol(http.WsError.BadUrl { .. }) => {
+                        return GatewayExit.Fatal { reason: "invalid gateway URL: ${describe_conn_error(err)}" }
+                    },
+                    http.WsConnError.Transport(http.FetchError.Insecure { .. }) => {
+                        return GatewayExit.Fatal { reason: "gateway URL refused by TLS policy: ${describe_conn_error(err)}" }
+                    },
+                    other => {
+                        let delay: u64 = backoff_ms(session.attempts, random_below(500u64))
+                        session.attempts += 1u64
+                        std.sys.Stdio.eprintln("bbot: gateway connect failed: ${describe_conn_error(other)}; retrying in ${delay} ms")
+                        if sleep_interruptible(delay, watcher, stop) { return GatewayExit.Stopped }
+                        continue
+                    },
+                }
+            },
+        }
+
+        let outcome: ConnOutcome = run_connection(move conn, config, mut session, sink, watcher, stop)
+        match outcome {
+            ConnOutcome.Shutdown => return GatewayExit.Stopped,
+            ConnOutcome.Fatal { reason } => return GatewayExit.Fatal { reason },
+            ConnOutcome.Reconnect { resume, delay_ms, reason } => {
+                std.sys.Stdio.eprintln("bbot: ${reason}")
+                if !resume || !GatewaySession.can_resume(session) {
+                    GatewaySession.clear(mut session)
+                    session.attempts = 0u64
+                }
+                if delay_ms > 0u64 && sleep_interruptible(delay_ms, watcher, stop) { return GatewayExit.Stopped }
+            },
+            ConnOutcome.Interrupted { reason } => {
+                let can_resume: bool = GatewaySession.can_resume(session)
+                let delay: u64 = backoff_ms(session.attempts, random_below(500u64))
+                session.attempts += 1u64
+                let next: str = if can_resume { "resuming" } else { "starting a new session" }
+                std.sys.Stdio.eprintln("bbot: ${reason}; ${next} in ${delay} ms")
+                if sleep_interruptible(delay, watcher, stop) { return GatewayExit.Stopped }
+            },
+        }
+    }
+}
+
+pub fn run_gateway(
+    move sink: std.sync.Sink<Job>,
+    config: Config,
+    watcher: std.sys.SignalWatcher,
+    stop: Atomic<bool>,
+) -> GatewayExit
+    needs {
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Random,
+        std.sys.TlsRoots,
+        std.sys.Stdio,
+        std.sys.Signals,
+        http.HostLookup,
+    } {
+    let outcome: GatewayExit = run_gateway_inner(sink, config, watcher, stop)
+    std.sync.Sink.close(sink)
+    std.sync.Sink.release<Job>(move sink)
+    outcome
+}
