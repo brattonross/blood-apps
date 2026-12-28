@@ -700,7 +700,7 @@ static void draw_sky_arc_cb(GtkDrawingArea *area, cairo_t *cr, int width, int he
 
 #define WS_W 24.0
 #define WS_H 24.0
-#define WS_GAP 4.0
+#define WS_GAP 8.0
 #define WS_CANVAS_H 29.0
 #define WS_BLOB_H 26.0
 #define WS_BLOB_W 25.5
@@ -1929,7 +1929,7 @@ static void build_bar(Bshell *b) {
     gtk_box_append(GTK_BOX(b->battery_box), b->battery_label);
     gtk_widget_set_visible(b->battery_box, FALSE);
     gtk_box_append(GTK_BOX(right), b->battery_box);
-    GtkWidget *cluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *cluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(cluster, "right-cluster");
     gtk_widget_set_valign(cluster, GTK_ALIGN_CENTER);
     b->clock_btn = gtk_button_new();
