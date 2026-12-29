@@ -1,0 +1,3433 @@
+namespace bsh
+
+pub const VERSION: str = "bsh 0.1.0"
+
+priv extern service Shim {
+    fn init() -> i32 = "bsh_init";
+    fn getpid() -> i32 = "bsh_getpid";
+    fn is_tty() -> i32 = "bsh_is_tty";
+    fn is_raw() -> i32 = "bsh_is_raw";
+    fn cols() -> i32 = "bsh_cols";
+    fn enter_raw() -> i32 = "bsh_enter_raw";
+    fn leave_raw() -> i32 = "bsh_leave_raw";
+    fn read_byte() -> i32 = "bsh_read_byte";
+    fn read_byte_timeout(ms: i32) -> i32 = "bsh_read_byte_timeout";
+    fn write(fd: i32, buf: [u8]) -> i32 = "bsh_write";
+    fn run_pipeline(plan: [u8], background: i32, label: [u8]) -> i32 = "bsh_run_pipeline";
+    fn reap_jobs() = "bsh_reap_jobs";
+    fn print_jobs() -> i32 = "bsh_print_jobs";
+    fn job_fg(id: i32) -> i32 = "bsh_job_fg";
+    fn job_bg(id: i32) -> i32 = "bsh_job_bg";
+    fn job_disown(id: i32) -> i32 = "bsh_job_disown";
+    fn last_job_id() -> i32 = "bsh_last_job_id";
+    fn stopped_pid() -> i32 = "bsh_stopped_pid";
+    fn chdir(path: [u8]) -> i32 = "bsh_chdir";
+    fn is_dir(path: [u8]) -> i32 = "bsh_is_dir";
+    fn setenv(name: [u8], val: [u8]) -> i32 = "bsh_setenv";
+    fn unsetenv(name: [u8]) -> i32 = "bsh_unsetenv";
+    fn spawn_detached(blob: [u8]) -> i32 = "bsh_spawn_detached";
+    fn history_append(path: [u8], line: [u8]) -> i32 = "bsh_history_append";
+    fn take_winch() -> i32 = "bsh_take_winch";
+    fn self_path(mut buf: [u8]) -> i32 = "bsh_self_path";
+    fn wait_jobs(id: i32) -> i32 = "bsh_wait_jobs";
+}
+
+struct EditResult {
+    text: str = "",
+    eof: bool = false,
+}
+
+struct Token {
+    kind: u8 = 0u8,
+    text: str = "",
+    literal: bool = false,
+}
+
+struct LexResult {
+    tokens: Vec<Token> = [],
+    fallback: bool = false,
+    err: str = "",
+}
+
+struct Redir {
+    kind: u8 = 0u8,
+    path: str = "",
+}
+
+struct SimpleCmd {
+    words: Vec<str> = [],
+    literal_flags: Vec<bool> = [],
+    redirs: Vec<Redir> = [],
+}
+
+struct ListItem {
+    stages: Vec<SimpleCmd> = [],
+    background: bool = false,
+    connector: u8 = 0u8,
+}
+
+struct CommandLine {
+    items: Vec<ListItem> = [],
+    fallback: bool = false,
+    err: str = "",
+}
+
+struct CompResult {
+    line: Vec<u8> = [],
+    cursor: u64 = 0u64,
+}
+
+struct ShellState {
+    aliases: Vec<(str, str)> = [],
+    history: Vec<str> = [],
+    commands: Vec<str> = [],
+    commands_loaded: bool = false,
+    cwd: str = "",
+    prompt: str = "",
+    accent: str = "",
+    last_envrc: str = "",
+    history_size: u64 = 0u64,
+    exit: bool = false,
+    code: u8 = 0u8,
+}
+
+fn out_str(s: str) needs { Shim } {
+    let b: Vec<u8> = std.bytes.of_str(s)
+    let _ = Shim.write(1i32, b.view_of())
+}
+
+fn err_str(s: str) needs { Shim } {
+    let b: Vec<u8> = std.bytes.of_str(s)
+    let _ = Shim.write(2i32, b.view_of())
+}
+
+fn nl() -> str needs { Shim } {
+    if Shim.is_raw() != 0i32 { "\r\n" } else { "\n" }
+}
+
+fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "/"
+}
+
+fn read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn hex_val(c: u8) -> i32 {
+    if c >= 48u8 && c <= 57u8 { (c - 48u8).to_i32() }
+    else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_i32() }
+    else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_i32() }
+    else { -1i32 }
+}
+
+fn hex_pair(s: str, at: u64, fallback: i32) -> i32 {
+    if s.len() < at + 2u64 { return fallback }
+    let hi: i32 = hex_val(s.byte(at))
+    let lo: i32 = hex_val(s.byte(at + 1u64))
+    if hi < 0i32 || lo < 0i32 { fallback } else { hi * 16i32 + lo }
+}
+
+fn accent_ansi() -> str needs { std.sys.Fs, std.sys.Env } {
+    let raw: str = read_opt_text("${home_dir()}/.config/hypr/accent-text-hex") ?? ""
+    let h: str = raw.trim()
+    let r: i32 = hex_pair(h, 0u64, 34i32)
+    let g: i32 = hex_pair(h, 2u64, 197i32)
+    let b: i32 = hex_pair(h, 4u64, 94i32)
+    "\u{001b}[38;2;${r};${g};${b}m"
+}
+
+fn abbrev_home(path: str, home: str) -> str {
+    if path == home { return "~" }
+    if home.len() > 0u64 && path.len() > home.len() && path.starts_with(home) && path.byte(home.len()) == 47u8 {
+        return "~${path[home.len()..]}"
+    }
+    path.clone()
+}
+
+fn build_prompt(accent: str, cwd_display: str, branch: str) -> str {
+    let extra: str = if branch.len() > 0u64 { " (${branch})" } else { "" }
+    "\u{001b}[38;5;240m${cwd_display}${extra}\u{001b}[0m ${accent}\u{276f} \u{001b}[0m"
+}
+
+fn read_git_head(git_dir: str) -> str needs { std.sys.Fs } {
+    match read_opt_text("${git_dir}/HEAD") {
+        .Some(text) => {
+            let line: str = text.trim()
+            if line.starts_with("ref: refs/heads/") {
+                return line[16u64..].clone()
+            }
+            if line.len() >= 7u64 {
+                return line[0u64..7u64].clone()
+            }
+            ""
+        },
+        .None => "",
+    }
+}
+
+fn git_branch(cwd: str) -> str needs { std.sys.Fs } {
+    let cur: str = cwd.clone()
+    let guard: u64 = 0u64
+    while guard < 64u64 {
+        let dotgit: str = if cur == "/" { "/.git" } else { "${cur}/.git" }
+        let exists: bool = try { std.sys.Fs.exists(dotgit)? } catch { std.sys.IoError { .. } => false }
+        if exists {
+            let head: str = read_git_head(dotgit)
+            if head.len() > 0u64 { return head }
+            match read_opt_text(dotgit) {
+                .Some(text) => {
+                    let t: str = text.trim()
+                    if t.starts_with("gitdir: ") {
+                        let gd: str = t[8u64..].trim()
+                        let resolved: str = if gd.starts_with("/") { gd.clone() } else { std.path.join(cur, gd) }
+                        return read_git_head(resolved)
+                    }
+                },
+                .None => (),
+            }
+            return ""
+        }
+        if cur == "/" { break }
+        let slash: i64 = last_slash(cur)
+        if slash <= 0i64 { break }
+        cur = cur[0u64..slash.to_u64()].clone()
+        guard += 1u64
+    }
+    ""
+}
+
+fn visible_chars(s: str) -> u64 {
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == 27u8 {
+            i += 1u64
+            if i < s.len() && s.byte(i) == 91u8 {
+                i += 1u64
+                while i < s.len() {
+                    let x: u8 = s.byte(i)
+                    i += 1u64
+                    if x >= 64u8 && x <= 126u8 { break }
+                }
+            }
+            continue
+        }
+        if (c & 192u8) != 128u8 { count += 1u64 }
+        i += 1u64
+    }
+    count
+}
+
+fn hex_upper(n: u32) -> str {
+    let d: str = "0123456789ABCDEF"
+    let idx: u64 = (n & 15u32).to_u64()
+    d[idx..idx + 1u64].clone()
+}
+
+fn url_encode_path(path: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < path.len() {
+        let c: u8 = path.byte(i)
+        let safe: bool = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) ||
+            c == 47u8 || c == 45u8 || c == 95u8 || c == 46u8 || c == 126u8
+        if safe {
+            out.push_byte(c)
+        } else {
+            let cu: u32 = c.to_u32()
+            out.push_byte(37u8)
+            out.push_str(hex_upper(cu >> 4u32))
+            out.push_str(hex_upper(cu & 15u32))
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn emit_prompt_integration(st: ShellState) needs { Shim, std.sys.Env, std.sys.Fs } {
+    let host: str = std.sys.Env.var("HOSTNAME") ?? "localhost"
+    let enc: str = url_encode_path(st.cwd)
+    let base_title: str = abbrev_home(st.cwd, home_dir())
+    let branch: str = git_branch(st.cwd)
+    let title: str = if branch.len() > 0u64 { "${base_title} (${branch})" } else { base_title }
+    out_str("\u{001b}]7;file://${host}${enc}\u{001b}\\")
+    out_str("\u{001b}]2;${title}\u{001b}\\")
+}
+
+fn set_env(name: str, val: str) needs { Shim } {
+    let n: Vec<u8> = std.bytes.of_str(name)
+    let v: Vec<u8> = std.bytes.of_str(val)
+    let _ = Shim.setenv(n.view_of(), v.view_of())
+}
+
+fn unset_env(name: str) needs { Shim } {
+    let n: Vec<u8> = std.bytes.of_str(name)
+    let _ = Shim.unsetenv(n.view_of())
+}
+
+fn utf8_len_at(s: [u8], at: u64) -> u64 {
+    let n: u64 = s.len()
+    if at >= n { return 0u64 }
+    let c: u8 = s[at]
+    if c < 128u8 { 1u64 }
+    else if c >= 240u8 { 4u64 }
+    else if c >= 224u8 { 3u64 }
+    else if c >= 192u8 { 2u64 }
+    else { 1u64 }
+}
+
+fn prev_char_boundary(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i > 0u64 {
+        i -= 1u64
+        if (s[i] & 192u8) != 128u8 { return i }
+    }
+    0u64
+}
+
+fn next_char_boundary(s: [u8], at: u64) -> u64 {
+    let n: u64 = s.len()
+    if at >= n { return n }
+    let step: u64 = utf8_len_at(s, at)
+    let next: u64 = at + step
+    if next > n { n } else { next }
+}
+
+fn char_count(s: [u8]) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    while i < n {
+        let c: u8 = s[i]
+        if (c & 192u8) != 128u8 { count += 1u64 }
+        i += 1u64
+    }
+    count
+}
+
+fn vec_insert(line: Vec<u8>, at: u64, b: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(line.len() + 1u64)
+    let i: u64 = 0u64
+    while i < line.len() {
+        if i == at { out.push(b) }
+        out.push(line[i])
+        i += 1u64
+    }
+    if at >= line.len() { out.push(b) }
+    out
+}
+
+fn vec_insert_bytes(line: Vec<u8>, at: u64, bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(line.len() + bytes.len())
+    let i: u64 = 0u64
+    while i < line.len() {
+        if i == at {
+            let j: u64 = 0u64
+            while j < bytes.len() {
+                out.push(bytes[j])
+                j += 1u64
+            }
+        }
+        out.push(line[i])
+        i += 1u64
+    }
+    if at >= line.len() {
+        let j: u64 = 0u64
+        while j < bytes.len() {
+            out.push(bytes[j])
+            j += 1u64
+        }
+    }
+    out
+}
+
+fn vec_delete(line: Vec<u8>, at: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(line.len())
+    let i: u64 = 0u64
+    while i < line.len() {
+        if i < at || i >= end { out.push(line[i]) }
+        i += 1u64
+    }
+    out
+}
+
+fn split_simple(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let started: bool = false
+    let i: u64 = 0u64
+    while i < line.len() {
+        let c: u8 = line.byte(i)
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            if started {
+                out.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
+                started = false
+            }
+        } else {
+            cur.push_byte(c)
+            started = true
+        }
+        i += 1u64
+    }
+    if started { out.push(std.text.from_utf8_lossy(cur.view_of())) }
+    out
+}
+
+pub const STATUS_SENTINEL: str = "\u{001f}S\u{001f}"
+
+const ENV_MARKER_BYTE: u8 = 31u8
+
+fn env_value(name: str, status: i32) -> str {
+    let _ = status
+    if name == "status" { return STATUS_SENTINEL }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte(ENV_MARKER_BYTE)
+    out.push_byte(69u8)
+    out.push_u64(name.len())
+    out.push_byte(58u8)
+    out.push_str(name)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn resolve_status(word: str, status: i32) -> str {
+    if word.contains(STATUS_SENTINEL) {
+        word.replace(STATUS_SENTINEL, std.text.show(status))
+    } else {
+        word.clone()
+    }
+}
+
+struct MarkerParse {
+    cmd: str = "",
+    next: u64 = 0u64,
+    ok: bool = false,
+}
+
+fn parse_marker(s: str, at: u64) -> MarkerParse {
+    let mp: MarkerParse = MarkerParse {}
+    if at >= s.len() || s.byte(at) != 30u8 { return mp }
+    let i: u64 = at + 1u64
+    let n: u64 = 0u64
+    let digits: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            n = n * 10u64 + (c - 48u8).to_u64()
+            i += 1u64
+            digits += 1u64
+            continue
+        }
+        break
+    }
+    if digits == 0u64 || i >= s.len() || s.byte(i) != 58u8 { return mp }
+    i += 1u64
+    if n > s.len() - i { return mp }
+    mp.cmd = s[i..i + n].clone()
+    mp.next = i + n
+    mp.ok = true
+    mp
+}
+
+fn self_binary() -> str needs { Shim } {
+    let buf: Vec<u8> = Vec.filled<u8>(1024u64, 0u8)
+    let n: i32 = Shim.self_path(mut buf.slice_mut(0u64, 1024u64))
+    if n <= 0i32 { return "bsh" }
+    std.text.from_utf8_lossy(buf.view_of()[0u64..n.to_u64()])
+}
+
+fn resolve_one_subst(cmd: str) -> str needs { Shim, std.sys.Process, std.sys.Env } {
+    let self_path: str = self_binary()
+    let had: Option<str> = std.sys.Env.var("BSH_SUBST")
+    set_env("BSH_SUBST", "1")
+    let res: CaptureResult = run_capture_full(self_path, ["-c", cmd.clone()])
+    match had {
+        .Some(v) => set_env("BSH_SUBST", v),
+        .None => unset_env("BSH_SUBST"),
+    }
+    if res.err.len() > 0u64 {
+        let sep: str = nl()
+        err_str(res.err.replace("\n", sep))
+    }
+    let raw: str = res.out.clone()
+    let t: str = raw
+    while t.len() > 0u64 && (t.ends_with("\n") || t.ends_with("\r")) {
+        t = t[0u64..t.len() - 1u64].clone()
+    }
+    t.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+}
+
+fn parse_env_marker(s: str, at: u64) -> MarkerParse {
+    let mp: MarkerParse = MarkerParse {}
+    if at + 2u64 >= s.len() || s.byte(at) != ENV_MARKER_BYTE || s.byte(at + 1u64) != 69u8 { return mp }
+    let i: u64 = at + 2u64
+    let n: u64 = 0u64
+    let digits: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            n = n * 10u64 + (c - 48u8).to_u64()
+            i += 1u64
+            digits += 1u64
+            continue
+        }
+        break
+    }
+    if digits == 0u64 || i >= s.len() || s.byte(i) != 58u8 { return mp }
+    i += 1u64
+    if n > s.len() - i { return mp }
+    mp.cmd = s[i..i + n].clone()
+    mp.next = i + n
+    mp.ok = true
+    mp
+}
+
+fn resolve_substitutions(word: str, status: i32) -> str needs { Shim, std.sys.Process, std.sys.Env } {
+    let first: str = resolve_status(word, status)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < first.len() {
+        let c: u8 = first.byte(i)
+        if c == 30u8 {
+            let mp: MarkerParse = parse_marker(first, i)
+            if mp.ok {
+                out.push_str(resolve_one_subst(mp.cmd))
+                i = mp.next
+                continue
+            }
+        }
+        if c == ENV_MARKER_BYTE {
+            let ep: MarkerParse = parse_env_marker(first, i)
+            if ep.ok {
+                let val: str = std.sys.Env.var(ep.cmd) ?? ""
+                out.push_str(val)
+                i = ep.next
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub const SUBST_MARKER: str = "\u{001e}"
+
+struct SubCapture {
+    cmd: str = "",
+    next: u64 = 0u64,
+    ok: bool = false,
+}
+
+fn capture_subst(line: str, start: u64) -> SubCapture {
+    let cap: SubCapture = SubCapture {}
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let depth: u64 = 1u64
+    let in_single: bool = false
+    let in_double: bool = false
+    let esc: bool = false
+    let i: u64 = start
+    while i < line.len() {
+        let c: u8 = line.byte(i)
+        if esc {
+            out.push_byte(c)
+            esc = false
+            i += 1u64
+            continue
+        }
+        if in_single {
+            out.push_byte(c)
+            if c == 39u8 { in_single = false }
+            i += 1u64
+            continue
+        }
+        if in_double {
+            out.push_byte(c)
+            if c == 92u8 { esc = true }
+            else if c == 34u8 { in_double = false }
+            i += 1u64
+            continue
+        }
+        if c == 92u8 {
+            out.push_byte(c)
+            esc = true
+            i += 1u64
+            continue
+        }
+        if c == 39u8 {
+            out.push_byte(c)
+            in_single = true
+            i += 1u64
+            continue
+        }
+        if c == 34u8 {
+            out.push_byte(c)
+            in_double = true
+            i += 1u64
+            continue
+        }
+        if c == 40u8 {
+            depth += 1u64
+            out.push_byte(c)
+            i += 1u64
+            continue
+        }
+        if c == 41u8 {
+            if depth == 1u64 {
+                cap.cmd = std.text.from_utf8_lossy(out.view_of())
+                cap.next = i + 1u64
+                cap.ok = true
+                return cap
+            }
+            depth -= 1u64
+            out.push_byte(c)
+            i += 1u64
+            continue
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    cap.cmd = std.text.from_utf8_lossy(out.view_of())
+    cap.next = i
+    cap.ok = false
+    cap
+}
+
+fn capture_backtick(line: str, start: u64) -> SubCapture {
+    let cap: SubCapture = SubCapture {}
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let esc: bool = false
+    let i: u64 = start
+    while i < line.len() {
+        let c: u8 = line.byte(i)
+        if esc {
+            out.push_byte(c)
+            esc = false
+            i += 1u64
+            continue
+        }
+        if c == 92u8 {
+            esc = true
+            i += 1u64
+            continue
+        }
+        if c == 96u8 {
+            cap.cmd = std.text.from_utf8_lossy(out.view_of())
+            cap.next = i + 1u64
+            cap.ok = true
+            return cap
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    cap.cmd = std.text.from_utf8_lossy(out.view_of())
+    cap.next = i
+    cap.ok = false
+    cap
+}
+
+fn append_subst_marker(mut cur: std.bytes.Bytes, cmd: str) {
+    cur.push_str(SUBST_MARKER)
+    cur.push_u64(cmd.len())
+    cur.push_byte(58u8)
+    cur.push_str(cmd)
+}
+
+fn lex_line(line: str, status: i32) -> LexResult needs { std.sys.Env } {
+    let res: LexResult = LexResult {}
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let started: bool = false
+    let in_single: bool = false
+    let in_double: bool = false
+    let esc: bool = false
+    let quoted: bool = false
+    let i: u64 = 0u64
+    while i < line.len() {
+        let c: u8 = line.byte(i)
+        if esc {
+            cur.push_byte(c)
+            started = true
+            quoted = true
+            esc = false
+            i += 1u64
+            continue
+        }
+        if in_single {
+            if c == 39u8 {
+                in_single = false
+            } else {
+                cur.push_byte(c)
+            }
+            i += 1u64
+            continue
+        }
+        if in_double {
+            if c == 34u8 {
+                in_double = false
+                i += 1u64
+                continue
+            }
+            if c == 92u8 && i + 1u64 < line.len() {
+                let n: u8 = line.byte(i + 1u64)
+                if n == 34u8 || n == 92u8 || n == 36u8 || n == 96u8 {
+                    cur.push_byte(n)
+                    i += 2u64
+                    continue
+                }
+            }
+            if c == 36u8 {
+                if i + 1u64 < line.len() {
+                    let n: u8 = line.byte(i + 1u64)
+                    if n == 40u8 {
+                        let sc: SubCapture = capture_subst(line, i + 2u64)
+                        if !sc.ok {
+                            res.err = "unterminated command substitution"
+                            return res
+                        }
+                        append_subst_marker(mut cur, sc.cmd)
+                        started = true
+                        i = sc.next
+                        continue
+                    }
+                    if n == 63u8 {
+                        cur.push_str(STATUS_SENTINEL)
+                        i += 2u64
+                        continue
+                    }
+                    if n == 123u8 {
+                        let j: u64 = i + 2u64
+                        while j < line.len() && line.byte(j) != 125u8 { j += 1u64 }
+                        if j < line.len() {
+                            let name: str = line[i + 2u64..j].clone()
+                            let val: str = env_value(name, status)
+                            cur.push_str(val)
+                            i = j + 1u64
+                            continue
+                        }
+                    }
+                    if (n >= 65u8 && n <= 90u8) || (n >= 97u8 && n <= 122u8) || n == 95u8 {
+                        let j: u64 = i + 1u64
+                        while j < line.len() {
+                            let x: u8 = line.byte(j)
+                            if (x >= 65u8 && x <= 90u8) || (x >= 97u8 && x <= 122u8) || (x >= 48u8 && x <= 57u8) || x == 95u8 {
+                                j += 1u64
+                            } else {
+                                break
+                            }
+                        }
+                        let name: str = line[i + 1u64..j].clone()
+                        let val: str = env_value(name, status)
+                        cur.push_str(val)
+                        i = j
+                        continue
+                    }
+                }
+            }
+            if c == 96u8 {
+                let sc: SubCapture = capture_backtick(line, i + 1u64)
+                if !sc.ok {
+                    res.err = "unterminated command substitution"
+                    return res
+                }
+                append_subst_marker(mut cur, sc.cmd)
+                started = true
+                i = sc.next
+                continue
+            }
+            cur.push_byte(c)
+            i += 1u64
+            continue
+        }
+        if c == 92u8 {
+            esc = true
+            started = true
+            quoted = true
+            i += 1u64
+            continue
+        }
+        if c == 39u8 {
+            in_single = true
+            started = true
+            quoted = true
+            i += 1u64
+            continue
+        }
+        if c == 34u8 {
+            in_double = true
+            started = true
+            quoted = true
+            i += 1u64
+            continue
+        }
+        if c == 32u8 || c == 9u8 || c == 13u8 || c == 10u8 {
+            if started {
+                res.tokens.push(Token { kind: 0u8, text: std.text.from_utf8_lossy(cur.view_of()), literal: quoted })
+                cur.clear()
+                started = false
+                quoted = false
+            }
+            if c == 10u8 {
+                res.tokens.push(Token { kind: 4u8, text: "" })
+            }
+            i += 1u64
+            continue
+        }
+        if c == 35u8 && !started {
+            let j: u64 = i + 1u64
+            while j < line.len() && line.byte(j) != 10u8 { j += 1u64 }
+            i = j
+            continue
+        }
+        if c == 126u8 && !started && cur.view_of().len() == 0u64 {
+            cur.push_str(home_dir())
+            started = true
+            i += 1u64
+            continue
+        }
+        if c == 124u8 || c == 38u8 || c == 59u8 || c == 60u8 || c == 62u8 {
+            if started {
+                res.tokens.push(Token { kind: 0u8, text: std.text.from_utf8_lossy(cur.view_of()), literal: quoted })
+                cur.clear()
+                started = false
+                quoted = false
+            }
+            if c == 124u8 {
+                if i + 1u64 < line.len() && line.byte(i + 1u64) == 124u8 {
+                    res.tokens.push(Token { kind: 3u8, text: "" })
+                    i += 2u64
+                } else {
+                    res.tokens.push(Token { kind: 1u8, text: "" })
+                    i += 1u64
+                }
+                continue
+            }
+            if c == 59u8 {
+                res.tokens.push(Token { kind: 4u8, text: "" })
+                i += 1u64
+                continue
+            }
+            if c == 60u8 {
+                res.tokens.push(Token { kind: 6u8, text: "" })
+                i += 1u64
+                continue
+            }
+            if c == 62u8 {
+                if i + 1u64 < line.len() && line.byte(i + 1u64) == 62u8 {
+                    res.tokens.push(Token { kind: 8u8, text: "" })
+                    i += 2u64
+                } else {
+                    res.tokens.push(Token { kind: 7u8, text: "" })
+                    i += 1u64
+                }
+                continue
+            }
+            if c == 38u8 {
+                if i + 1u64 < line.len() && line.byte(i + 1u64) == 38u8 {
+                    res.tokens.push(Token { kind: 2u8, text: "" })
+                    i += 2u64
+                } else if i + 1u64 < line.len() && line.byte(i + 1u64) == 62u8 {
+                    res.tokens.push(Token { kind: 11u8, text: "" })
+                    i += 2u64
+                } else {
+                    res.tokens.push(Token { kind: 5u8, text: "" })
+                    i += 1u64
+                }
+                continue
+            }
+        }
+        if c == 50u8 && !started && i + 1u64 < line.len() && line.byte(i + 1u64) == 62u8 {
+            if i + 3u64 < line.len() && line.byte(i + 2u64) == 38u8 && line.byte(i + 3u64) == 49u8 {
+                res.tokens.push(Token { kind: 12u8, text: "" })
+                i += 4u64
+                continue
+            }
+            if i + 2u64 < line.len() && line.byte(i + 2u64) == 62u8 {
+                res.tokens.push(Token { kind: 10u8, text: "" })
+                i += 3u64
+                continue
+            }
+            res.tokens.push(Token { kind: 9u8, text: "" })
+            i += 2u64
+            continue
+        }
+        if c == 40u8 {
+            let sc: SubCapture = capture_subst(line, i + 1u64)
+            if !sc.ok {
+                res.err = "unterminated command substitution"
+                return res
+            }
+            append_subst_marker(mut cur, sc.cmd)
+            started = true
+            quoted = true
+            i = sc.next
+            continue
+        }
+        if c == 41u8 {
+            res.err = "unexpected )"
+            return res
+        }
+        if c == 96u8 {
+            let sc: SubCapture = capture_backtick(line, i + 1u64)
+            if !sc.ok {
+                res.err = "unterminated command substitution"
+                return res
+            }
+            append_subst_marker(mut cur, sc.cmd)
+            started = true
+            quoted = true
+            i = sc.next
+            continue
+        }
+        if c == 36u8 {
+            if i + 1u64 < line.len() {
+                let n: u8 = line.byte(i + 1u64)
+                if n == 40u8 {
+                    let sc: SubCapture = capture_subst(line, i + 2u64)
+                    if !sc.ok {
+                        res.err = "unterminated command substitution"
+                        return res
+                    }
+                    append_subst_marker(mut cur, sc.cmd)
+                    started = true
+                    quoted = true
+                    i = sc.next
+                    continue
+                }
+                if n == 63u8 {
+                    cur.push_str(STATUS_SENTINEL)
+                    started = true
+                    i += 2u64
+                    continue
+                }
+                if n == 123u8 {
+                    let j: u64 = i + 2u64
+                    while j < line.len() && line.byte(j) != 125u8 { j += 1u64 }
+                    if j < line.len() {
+                        let name: str = line[i + 2u64..j].clone()
+                        let val: str = env_value(name, status)
+                        cur.push_str(val)
+                        started = true
+                        i = j + 1u64
+                        continue
+                    }
+                }
+                if (n >= 65u8 && n <= 90u8) || (n >= 97u8 && n <= 122u8) || n == 95u8 {
+                    let j: u64 = i + 1u64
+                    while j < line.len() {
+                        let x: u8 = line.byte(j)
+                        if (x >= 65u8 && x <= 90u8) || (x >= 97u8 && x <= 122u8) || (x >= 48u8 && x <= 57u8) || x == 95u8 {
+                            j += 1u64
+                        } else {
+                            break
+                        }
+                    }
+                    let name: str = line[i + 1u64..j].clone()
+                    let val: str = env_value(name, status)
+                    cur.push_str(val)
+                    started = true
+                    i = j
+                    continue
+                }
+            }
+        }
+        cur.push_byte(c)
+        started = true
+        i += 1u64
+    }
+    if in_single || in_double || esc {
+        res.err = "unterminated quote"
+    }
+    if started {
+        res.tokens.push(Token { kind: 0u8, text: std.text.from_utf8_lossy(cur.view_of()), literal: quoted })
+    }
+    res
+}
+
+fn parse_commands(line: str, status: i32) -> CommandLine needs { std.sys.Env } {
+    let out: CommandLine = CommandLine {}
+    let lex: LexResult = lex_line(line, status)
+    if lex.err.len() > 0u64 {
+        out.err = lex.err.clone()
+        return out
+    }
+    if lex.fallback {
+        out.fallback = true
+        return out
+    }
+    let cur_stage: SimpleCmd = SimpleCmd {}
+    let stages: Vec<SimpleCmd> = []
+    let i: u64 = 0u64
+    let n: u64 = lex.tokens.len()
+    while i < n {
+        let t: Token = lex.tokens[i]
+        if t.kind == 0u8 {
+            cur_stage.words.push(t.text.clone())
+            cur_stage.literal_flags.push(t.literal)
+            i += 1u64
+            continue
+        }
+        if t.kind >= 6u8 && t.kind <= 12u8 {
+            if t.kind == 12u8 {
+                cur_stage.redirs.push(Redir { kind: 6u8, path: "" })
+                i += 1u64
+                continue
+            }
+            if i + 1u64 >= n || lex.tokens[i + 1u64].kind != 0u8 {
+                out.err = "missing redirection target"
+                return out
+            }
+            cur_stage.redirs.push(Redir { kind: t.kind - 6u8, path: lex.tokens[i + 1u64].text.clone() })
+            i += 2u64
+            continue
+        }
+        if t.kind == 1u8 {
+            if cur_stage.words.len() == 0u64 && cur_stage.redirs.len() == 0u64 {
+                out.err = "missing command before |"
+                return out
+            }
+            stages.push(cur_stage)
+            cur_stage = SimpleCmd {}
+            i += 1u64
+            continue
+        }
+        let has_stage: bool = cur_stage.words.len() > 0u64 || cur_stage.redirs.len() > 0u64
+        if has_stage || stages.len() > 0u64 {
+            if !has_stage {
+                out.err = "empty pipeline"
+                return out
+            }
+            stages.push(cur_stage)
+            cur_stage = SimpleCmd {}
+            let bg: bool = t.kind == 5u8
+            let conn: u8 = if t.kind == 2u8 { 1u8 } else if t.kind == 3u8 { 2u8 } else { 0u8 }
+            out.items.push(ListItem { stages: stages, background: bg, connector: conn })
+            stages = []
+        } else if t.kind == 4u8 {
+            i += 1u64
+            continue
+        } else if t.kind == 5u8 {
+            out.err = "empty background command"
+            return out
+        } else {
+            out.err = "missing command"
+            return out
+        }
+        i += 1u64
+    }
+    if cur_stage.words.len() > 0u64 || cur_stage.redirs.len() > 0u64 {
+        stages.push(cur_stage)
+    }
+    if stages.len() > 0u64 {
+        out.items.push(ListItem { stages: stages, background: false, connector: 0u8 })
+    }
+    for item in out.items {
+        for st in item.stages {
+            if st.words.len() == 0u64 && st.redirs.len() == 0u64 {
+                out.err = "missing command"
+                return out
+            }
+        }
+    }
+    out
+}
+
+fn strip_bg_label(s: str) -> str {
+    let t: str = s.trim()
+    if t.ends_with("&") {
+        return t[0u64..t.len() - 1u64].trim().clone()
+    }
+    t.clone()
+}
+
+fn join_words(words: [str]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < words.len() {
+        if i > 0u64 { out.push_byte(32u8) }
+        out.push_str(words[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn words_to_blob(words: [str]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(64u64)
+    let i: u64 = 0u64
+    while i < words.len() {
+        let w: str = words[i]
+        let j: u64 = 0u64
+        while j < w.len() {
+            out.push(w.byte(j))
+            j += 1u64
+        }
+        out.push(0u8)
+        i += 1u64
+    }
+    out
+}
+
+fn push_u32_le(mut out: Vec<u8>, x: u32) {
+    out.push((x & 255u32).to_u8())
+    out.push(((x >> 8u32) & 255u32).to_u8())
+    out.push(((x >> 16u32) & 255u32).to_u8())
+    out.push(((x >> 24u32) & 255u32).to_u8())
+}
+
+fn push_len_str(mut out: Vec<u8>, s: str) {
+    push_u32_le(mut out, s.len().to_u32())
+    let i: u64 = 0u64
+    while i < s.len() {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+}
+
+fn encode_pipeline(stages: [SimpleCmd]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(64u64)
+    push_u32_le(mut out, stages.len().to_u32())
+    for st in stages {
+        push_u32_le(mut out, st.words.len().to_u32())
+        for w in st.words { push_len_str(mut out, w) }
+        push_u32_le(mut out, st.redirs.len().to_u32())
+        for r in st.redirs {
+            out.push(r.kind)
+            push_len_str(mut out, r.path)
+        }
+    }
+    out
+}
+
+fn run_pipeline_shim(stages: [SimpleCmd], background: bool, label: str) -> i32 needs { Shim } {
+    let plan: Vec<u8> = encode_pipeline(stages)
+    let lb: Vec<u8> = std.bytes.of_str(label)
+    Shim.run_pipeline(plan.view_of(), if background { 1i32 } else { 0i32 }, lb.view_of())
+}
+
+fn run_words_shim(words: [str], background: bool, label: str) -> i32 needs { Shim } {
+    let st: SimpleCmd = SimpleCmd {}
+    for w in words { st.words.push(w.clone()) }
+    let stages: Vec<SimpleCmd> = []
+    stages.push(st)
+    run_pipeline_shim(stages.view_of(), background, label)
+}
+
+struct CaptureResult {
+    out: str = "",
+    err: str = "",
+    ok: bool = false,
+}
+
+fn run_capture_full(program: str, args: [str]) -> CaptureResult needs { std.sys.Process } {
+    let res: CaptureResult = CaptureResult {}
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try { .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { e => .Err(e) }
+    let child: std.sys.IoChild = match child_res { .Ok(c) => c, .Err(_) => return res }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let errb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let io_res: Result<(), std.sys.IoError> = try {
+        child.close_stdin()
+        loop {
+            let n: u64 = child.read_stdout_some(mut out)?
+            if n == 0u64 { break }
+        }
+        loop {
+            let n: u64 = child.read_stderr_some(mut errb)?
+            if n == 0u64 { break }
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    match io_res {
+        .Ok(()) => (),
+        .Err(_) => { std.sys.IoChild.abort(move child); return res },
+    }
+    let exit: Option<std.sys.Exit> = try { .Some(std.sys.IoChild.close_exit(move child)?) } catch { std.sys.IoError { .. } => .None }
+    res.out = std.text.from_utf8_lossy(out.view_of())
+    res.err = std.text.from_utf8_lossy(errb.view_of())
+    res.ok = match exit { .Some(std.sys.Exit.Code { code }) => code == 0u8, _ => false }
+    res
+}
+
+fn run_capture(program: str, args: [str]) -> str needs { std.sys.Process } {
+    let res: CaptureResult = run_capture_full(program, args)
+    if res.ok { res.out } else { "" }
+}
+
+fn load_config_file(mut st: ShellState, path: str) needs { std.sys.Fs, Shim } {
+    match read_opt_text(path) {
+        .Some(text) => load_config_text(mut st, text),
+        .None => (),
+    }
+}
+
+fn load_config_text(mut st: ShellState, text: str) needs { Shim } {
+    for raw_line in text.lines() {
+        let line: str = raw_line.trim()
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let words: Vec<str> = split_simple(line)
+        if words.len() == 0u64 { continue }
+        let head: str = words[0]
+        if head == "alias" && words.len() >= 3u64 {
+            let name: str = words[1].clone()
+            let target: str = join_words(words[2..])
+            let mut_found: bool = false
+            let i: u64 = 0u64
+            while i < st.aliases.len() {
+                if st.aliases[i].0 == name {
+                    st.aliases[i].1 = target.clone()
+                    mut_found = true
+                    break
+                }
+                i += 1u64
+            }
+            if !mut_found { st.aliases.push((name, target)) }
+        } else if head == "export" && words.len() >= 2u64 {
+            let spec: str = words[1]
+            let eq: u64 = find_byte(spec, 61u8)
+            if eq > 0u64 && eq < spec.len() {
+                let name: str = spec[0u64..eq].clone()
+                let val: str = spec[eq + 1u64..].clone()
+                set_env(name, val)
+            } else if words.len() >= 3u64 {
+                set_env(words[1], join_words(words[2..]))
+            }
+        }
+    }
+}
+
+fn find_byte(s: str, want: u8) -> u64 {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == want { return i }
+        i += 1u64
+    }
+    s.len()
+}
+
+fn unescape_history(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == 92u8 && i + 1u64 < s.len() {
+            let n: u8 = s.byte(i + 1u64)
+            if n == 110u8 {
+                out.push_byte(10u8)
+                i += 2u64
+                continue
+            }
+            if n == 92u8 {
+                out.push_byte(92u8)
+                i += 2u64
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn load_history(mut st: ShellState) needs { std.sys.Fs, std.sys.Env } {
+    let own_path: str = "${home_dir()}/.local/share/bsh/history"
+    let own: Option<str> = read_opt_text(own_path)
+    match own {
+        .Some(text) if text.len() > 0u64 => {
+            for raw in text.lines() {
+                let line: str = raw.trim()
+                if line.len() > 0u64 { st.history.push(line.clone()) }
+            }
+            st.history_size = history_file_size()
+            return
+        },
+        _ => (),
+    }
+    let fish_path: str = "${home_dir()}/.local/share/fish/fish_history"
+    match read_opt_text(fish_path) {
+        .Some(text) => {
+            for raw in text.lines() {
+                if raw.starts_with("- cmd: ") {
+                    let cmd: str = unescape_history(raw[7u64..].clone())
+                    if cmd.len() > 0u64 { st.history.push(cmd) }
+                }
+            }
+        },
+        .None => (),
+    }
+    if st.history.len() > 0u64 { save_history(st) }
+    st.history_size = history_file_size()
+}
+
+fn save_history(st: ShellState) needs { std.sys.Fs, std.sys.Env } {
+    let dir: str = "${home_dir()}/.local/share/bsh"
+    let dir_ok: bool = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !dir_ok { return }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < st.history.len() {
+        out.push_str(st.history[i])
+        out.push_byte(10u8)
+        i += 1u64
+    }
+    let text: str = std.text.from_utf8_lossy(out.view_of())
+    let _wrote: bool = try { std.sys.write_text("${dir}/history", text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn history_file_size() -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let path: str = "${home_dir()}/.local/share/bsh/history"
+    let sz: u64 = try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        st.len
+    } catch { std.sys.IoError { .. } => 0u64 }
+    sz
+}
+
+fn sync_history(mut st: ShellState) needs { std.sys.Fs, std.sys.Env } {
+    let path: str = "${home_dir()}/.local/share/bsh/history"
+    let cur_size: u64 = history_file_size()
+    if cur_size == st.history_size { return }
+    st.history_size = cur_size
+    match read_opt_text(path) {
+        .Some(text) => {
+            let rebuilt: Vec<str> = []
+            for raw in text.lines() {
+                let line: str = raw.trim()
+                if line.len() > 0u64 { rebuilt.push(line.clone()) }
+            }
+            st.history = rebuilt
+        },
+        .None => (),
+    }
+}
+
+fn find_suggestion(st: ShellState, line: str) -> str {
+    if line.len() == 0u64 { return "" }
+    let i: u64 = st.history.len()
+    while i > 0u64 {
+        i -= 1u64
+        let h: str = st.history[i]
+        if h.len() > line.len() && h.starts_with(line) {
+            return h[line.len()..].clone()
+        }
+    }
+    ""
+}
+
+fn load_commands(mut st: ShellState) needs { std.sys.Fs, std.sys.Env } {
+    if st.commands_loaded { return }
+    let builtins: Vec<str> = ["cd", "pwd", "echo", "exit", "export", "unset", "alias", "jobs", "wait", "fg", "bg", "disown", "source", ".", "genpw", "clear", "history", "z", "tf"]
+    for b in builtins { st.commands.push(b.clone()) }
+    let ai: u64 = 0u64
+    while ai < st.aliases.len() {
+        st.commands.push(st.aliases[ai].0.clone())
+        ai += 1u64
+    }
+    let path: str = std.sys.Env.var("PATH") ?? ""
+    let dirs: Vec<str> = path.split(":")
+    for dir in dirs {
+        if dir.len() == 0u64 { continue }
+        let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+        for e in entries {
+            if e.name.len() > 0u64 { st.commands.push(e.name.clone()) }
+        }
+    }
+    st.commands.sort()
+    let dedup: Vec<str> = []
+    let i: u64 = 0u64
+    while i < st.commands.len() {
+        if dedup.len() == 0u64 || dedup[dedup.len() - 1u64] != st.commands[i] {
+            dedup.push(st.commands[i].clone())
+        }
+        i += 1u64
+    }
+    st.commands = dedup
+    st.commands_loaded = true
+}
+
+fn common_prefix(items: [str]) -> str {
+    if items.len() == 0u64 { return "" }
+    if items.len() == 1u64 { return items[0].clone() }
+    let first: str = items[0]
+    let max: u64 = first.len()
+    let i: u64 = 1u64
+    while i < items.len() {
+        let cur: str = items[i]
+        let m: u64 = if cur.len() < max { cur.len() } else { max }
+        let j: u64 = 0u64
+        while j < m && first.byte(j) == cur.byte(j) { j += 1u64 }
+        max = j
+        i += 1u64
+    }
+    first[0u64..max].clone()
+}
+
+fn safe_path_byte(c: u8, at: u64, s: str) -> bool {
+    if (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) { return true }
+    if c >= 128u8 { return true }
+    if c == 47u8 || c == 46u8 || c == 95u8 || c == 45u8 || c == 43u8 || c == 44u8 || c == 58u8 || c == 64u8 || c == 37u8 { return true }
+    if c == 126u8 && at == 0u64 && s.starts_with("~/") { return true }
+    false
+}
+
+fn escape_candidate(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if !safe_path_byte(c, i, s) { out.push_byte(92u8) }
+        out.push_byte(c)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn unescape_token(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let in_single: bool = false
+    let in_double: bool = false
+    let esc: bool = false
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if esc {
+            out.push_byte(c)
+            esc = false
+            i += 1u64
+            continue
+        }
+        if in_single {
+            if c == 39u8 { in_single = false } else { out.push_byte(c) }
+            i += 1u64
+            continue
+        }
+        if in_double {
+            if c == 34u8 { in_double = false }
+            else if c == 92u8 { esc = true }
+            else { out.push_byte(c) }
+            i += 1u64
+            continue
+        }
+        if c == 92u8 { esc = true; i += 1u64; continue }
+        if c == 39u8 { in_single = true; i += 1u64; continue }
+        if c == 34u8 { in_double = true; i += 1u64; continue }
+        out.push_byte(c)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn path_candidates(token: str, cwd: str, dirs_only: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Env, Shim } {
+    let out: Vec<str> = []
+    let logical: str = unescape_token(token)
+    let slash: i64 = last_slash(logical)
+    let dir_display: str = if slash >= 0i64 { logical[0u64..slash.to_u64() + 1u64].clone() } else { "" }
+    let base: str = if slash >= 0i64 { logical[slash.to_u64() + 1u64..].clone() } else { logical.clone() }
+    let lookup_dir: str = if dir_display.len() == 0u64 {
+        cwd.clone()
+    } else if dir_display.starts_with("~/") {
+        "${home_dir()}/${dir_display[2u64..]}"
+    } else if dir_display.starts_with("/") {
+        dir_display.clone()
+    } else {
+        std.path.join(cwd, dir_display)
+    }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(lookup_dir)? } catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        let name: str = e.name
+        if name == "." || name == ".." { continue }
+        if !base.starts_with(".") && name.starts_with(".") { continue }
+        if base.len() > 0u64 && !name.starts_with(base) { continue }
+        let full: str = if lookup_dir == "/" { "/${name}" } else { "${lookup_dir}/${name}" }
+        let is_dir: bool = e.kind is std.sys.FileKind.Dir || (e.kind is std.sys.FileKind.Symlink && is_dir_path(full))
+        if dirs_only && !is_dir { continue }
+        let suffix: str = if is_dir { "/" } else { "" }
+        out.push(escape_candidate("${dir_display}${name}${suffix}"))
+    }
+    out.sort()
+    out
+}
+
+@derive(Copy)
+struct TokenSpan {
+    start: u64 = 0u64,
+    end: u64 = 0u64,
+    first: bool = false,
+}
+
+fn token_span(bs: [u8], cursor: u64) -> TokenSpan {
+    let span: TokenSpan = TokenSpan {}
+    let in_single: bool = false
+    let in_double: bool = false
+    let esc: bool = false
+    let last_sep: u64 = 0u64
+    let j: u64 = 0u64
+    while j < cursor && j < bs.len() {
+        let c: u8 = bs[j]
+        if esc {
+            esc = false
+        } else if in_single {
+            if c == 39u8 { in_single = false }
+        } else if in_double {
+            if c == 34u8 { in_double = false }
+            else if c == 92u8 { esc = true }
+        } else if c == 92u8 {
+            esc = true
+        } else if c == 39u8 {
+            in_single = true
+        } else if c == 34u8 {
+            in_double = true
+        } else if c == 32u8 || c == 9u8 {
+            last_sep = j + 1u64
+        }
+        j += 1u64
+    }
+    span.start = last_sep
+    let k: u64 = last_sep
+    while k < bs.len() {
+        let c: u8 = bs[k]
+        if esc {
+            esc = false
+        } else if in_single {
+            if c == 39u8 { in_single = false }
+        } else if in_double {
+            if c == 34u8 { in_double = false }
+            else if c == 92u8 { esc = true }
+        } else if c == 92u8 {
+            esc = true
+        } else if c == 39u8 {
+            in_single = true
+        } else if c == 34u8 {
+            in_double = true
+        } else if c == 32u8 || c == 9u8 {
+            break
+        }
+        k += 1u64
+    }
+    span.end = k
+    let first: bool = true
+    let p: u64 = 0u64
+    while p < last_sep {
+        let c: u8 = bs[p]
+        if c != 32u8 && c != 9u8 {
+            first = c == 124u8 || c == 38u8 || c == 59u8 || c == 40u8 || c == 41u8
+        }
+        p += 1u64
+    }
+    span.first = first
+    span
+}
+
+fn prev_words(bs: [u8], ts: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let started: bool = false
+    let in_single: bool = false
+    let in_double: bool = false
+    let esc: bool = false
+    let i: u64 = 0u64
+    while i < ts && i < bs.len() {
+        let c: u8 = bs[i]
+        if esc {
+            cur.push_byte(c)
+            started = true
+            esc = false
+            i += 1u64
+            continue
+        }
+        if in_single {
+            if c == 39u8 { in_single = false } else { cur.push_byte(c) }
+            i += 1u64
+            continue
+        }
+        if in_double {
+            if c == 34u8 { in_double = false }
+            else if c == 92u8 { esc = true }
+            else { cur.push_byte(c) }
+            i += 1u64
+            continue
+        }
+        if c == 92u8 {
+            esc = true
+            started = true
+            i += 1u64
+            continue
+        }
+        if c == 39u8 {
+            in_single = true
+            started = true
+            i += 1u64
+            continue
+        }
+        if c == 34u8 {
+            in_double = true
+            started = true
+            i += 1u64
+            continue
+        }
+        if c == 32u8 || c == 9u8 {
+            if started {
+                out.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
+                started = false
+            }
+            i += 1u64
+            continue
+        }
+        if is_operator_byte(c) {
+            if started {
+                out.push(std.text.from_utf8_lossy(cur.view_of()))
+                cur.clear()
+                started = false
+            }
+            if c == 124u8 || c == 38u8 || c == 59u8 { out.clear() }
+            i += 1u64
+            continue
+        }
+        cur.push_byte(c)
+        started = true
+        i += 1u64
+    }
+    if started { out.push(std.text.from_utf8_lossy(cur.view_of())) }
+    out
+}
+
+fn filter_prefix(list: [str], token: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in list {
+        if item.starts_with(token) { out.push(item.clone()) }
+    }
+    out.sort()
+    out
+}
+
+fn tool_candidates(words: Vec<str>, token: str) -> Vec<str> needs { std.sys.Process } {
+    let out: Vec<str> = []
+    if words.len() == 0u64 { return out }
+    let cmd: str = words[0]
+    if words.len() == 1u64 {
+        if cmd == "git" {
+            let list: Vec<str> = ["add", "am", "archive", "bisect", "blame", "branch", "bundle", "checkout", "cherry-pick", "clean", "clone", "commit", "config", "describe", "diff", "fetch", "format-patch", "fsck", "gc", "grep", "init", "log", "merge", "mv", "notes", "pull", "push", "range-diff", "rebase", "reflog", "remote", "reset", "restore", "revert", "rm", "shortlog", "show", "sparse-checkout", "stash", "status", "submodule", "switch", "tag", "worktree"]
+            return filter_prefix(list.view_of(), token)
+        }
+        if cmd == "bun" {
+            let list: Vec<str> = ["add", "build", "create", "install", "link", "pm", "remove", "run", "test", "update", "x"]
+            return filter_prefix(list.view_of(), token)
+        }
+        if cmd == "blood" {
+            let list: Vec<str> = ["build", "cache", "check", "daemon", "guide", "lint", "lsp", "map", "new", "pkg", "profile", "run", "show", "test", "toolchain", "update"]
+            return filter_prefix(list.view_of(), token)
+        }
+        if cmd == "bcd" {
+            let list: Vec<str> = ["add", "doctor", "init", "prune", "query", "remove", "--help", "--version"]
+            return filter_prefix(list.view_of(), token)
+        }
+        if cmd == "bdirenv" {
+            let list: Vec<str> = ["allow", "disallow", "status", "prune", "hook", "init", "--help", "--version"]
+            return filter_prefix(list.view_of(), token)
+        }
+        if cmd == "yay" || cmd == "pacman" {
+            let list: Vec<str> = ["-S", "-Syu", "-Sy", "-Syyu", "-Ss", "-Scc", "-Sc", "-R", "-Rns", "-Qs", "-Qe", "-Q", "--help", "--version"]
+            return filter_prefix(list.view_of(), token)
+        }
+        if cmd == "just" {
+            if token.starts_with("-") {
+                let list: Vec<str> = ["--list", "--summary", "--choose", "--evaluate", "--dry-run", "--help", "--version"]
+                return filter_prefix(list.view_of(), token)
+            }
+            let raw: str = run_capture("just", ["--summary"])
+            let recipes: Vec<str> = split_simple(raw.trim())
+            return filter_prefix(recipes.view_of(), token)
+        }
+    } else if cmd == "git" {
+        let sub: str = words[1]
+        if sub == "checkout" || sub == "switch" || sub == "merge" || sub == "rebase" || sub == "branch" || sub == "show" || sub == "log" || sub == "diff" || sub == "restore" {
+            if !token.starts_with("-") {
+                let raw: str = run_capture("git", ["branch", "--format=%(refname:short)"])
+                let branches: Vec<str> = raw.lines()
+                let clean: Vec<str> = []
+                for b in branches {
+                    let t: str = b.trim()
+                    if t.len() > 0u64 { clean.push(t.clone()) }
+                }
+                return filter_prefix(clean.view_of(), token)
+            }
+        }
+    } else if words.len() == 2u64 && cmd == "bcd" && words[1] == "init" {
+        let list: Vec<str> = ["fish", "bash", "zsh"]
+        return filter_prefix(list.view_of(), token)
+    }
+    out
+}
+
+fn complete(mut st: ShellState, line: Vec<u8>, cursor: u64) -> CompResult needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let bs: [u8] = line.view_of()
+    let span: TokenSpan = token_span(bs, cursor)
+    let ts: u64 = span.start
+    let te: u64 = span.end
+    let token: str = std.text.from_utf8_lossy(bs[ts..te])
+    let first: bool = span.first
+    if first && token.len() == 0u64 {
+        out_str("\u{0007}")
+        return res_unchanged(line, cursor)
+    }
+    let candidates: Vec<str> = []
+    if first && !token.contains("/") {
+        load_commands(mut st)
+        for c in st.commands {
+            if c.starts_with(token) { candidates.push(c.clone()) }
+        }
+    } else {
+        let ctx: Vec<str> = prev_words(bs, ts)
+        let mut_tool: Vec<str> = []
+        if !token.contains("/") {
+            let tc: Vec<str> = tool_candidates(ctx, token)
+            for c in tc { mut_tool.push(c.clone()) }
+        }
+        if mut_tool.len() > 0u64 {
+            for c in mut_tool { candidates.push(c.clone()) }
+        } else {
+            let dirs_only: bool = ctx.len() > 0u64 && (ctx[0] == "cd" || ctx[0] == "z" || ctx[0] == "tf" || ctx[0] == "bcd")
+            let pc: Vec<str> = path_candidates(token, st.cwd, dirs_only)
+            for c in pc { candidates.push(c.clone()) }
+        }
+    }
+    if candidates.len() == 0u64 {
+        out_str("\u{0007}")
+        return res_unchanged(line, cursor)
+    }
+    if candidates.len() == 1u64 {
+        let cand: str = candidates[0]
+        let rep: str = if cand.ends_with("/") { cand.clone() } else { "${cand} " }
+        let rb: Vec<u8> = std.bytes.of_str(rep)
+        let nl: Vec<u8> = vec_insert_bytes(vec_delete(line, ts, te), ts, rb.view_of())
+        return CompResult { line: nl, cursor: ts + rb.len() }
+    }
+    let pref: str = common_prefix(candidates.view_of())
+    if pref.len() > token.len() {
+        let rb: Vec<u8> = std.bytes.of_str(pref)
+        let nl: Vec<u8> = vec_insert_bytes(vec_delete(line, ts, te), ts, rb.view_of())
+        return CompResult { line: nl, cursor: ts + rb.len() }
+    }
+    out_str("\r\n")
+    let limit: u64 = if candidates.len() > 64u64 { 64u64 } else { candidates.len() }
+    let k: u64 = 0u64
+    while k < limit {
+        out_str(candidates[k])
+        if k + 1u64 < limit { out_str("  ") }
+        k += 1u64
+    }
+    out_str("\r\n")
+    res_unchanged(line, cursor)
+}
+
+fn res_unchanged(line: Vec<u8>, cursor: u64) -> CompResult {
+    CompResult { line: line.clone(), cursor: cursor }
+}
+
+fn char_to_byte(s: [u8], char_idx: u64) -> u64 {
+    let i: u64 = 0u64
+    let c: u64 = 0u64
+    while i < s.len() && c < char_idx {
+        i = next_char_boundary(s, i)
+        c += 1u64
+    }
+    i
+}
+
+fn is_operator_byte(c: u8) -> bool {
+    c == 124u8 || c == 38u8 || c == 59u8 || c == 60u8 || c == 62u8 || c == 40u8 || c == 41u8
+}
+
+fn highlight_slice(bs: [u8], vs: u64, ve: u64, accent: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let muted: str = "\u{001b}[38;5;240m"
+    let reset: str = "\u{001b}[0m"
+    let in_single: bool = false
+    let in_double: bool = false
+    let esc: bool = false
+    let word_index: u64 = 0u64
+    let in_word: bool = false
+    let word_is_flag: bool = false
+    let comment: bool = false
+    let cur_color: u8 = 9u8
+    let i: u64 = 0u64
+    while i < bs.len() && i < ve {
+        let c: u8 = bs[i]
+        let mut_color: u8 = 1u8
+        if comment {
+            mut_color = 3u8
+        } else if esc {
+            mut_color = if in_double { 3u8 } else { 1u8 }
+            esc = false
+        } else if in_single {
+            mut_color = 3u8
+            if c == 39u8 { in_single = false; in_word = true }
+        } else if in_double {
+            mut_color = 3u8
+            if c == 34u8 {
+                in_double = false
+                in_word = true
+            } else if c == 92u8 {
+                esc = true
+            }
+        } else if c == 92u8 {
+            esc = true
+            if !in_word { in_word = true; word_is_flag = false }
+            mut_color = 1u8
+        } else if c == 39u8 {
+            if !in_word { in_word = true; word_is_flag = false }
+            in_single = true
+            mut_color = 3u8
+        } else if c == 34u8 {
+            if !in_word { in_word = true; word_is_flag = false }
+            in_double = true
+            mut_color = 3u8
+        } else if c == 32u8 || c == 9u8 {
+            if in_word {
+                in_word = false
+                word_index += 1u64
+            }
+            mut_color = 1u8
+        } else if is_operator_byte(c) {
+            if in_word {
+                in_word = false
+                word_index += 1u64
+            }
+            mut_color = 2u8
+        } else if c == 35u8 && !in_word {
+            comment = true
+            mut_color = 3u8
+        } else {
+            if !in_word {
+                in_word = true
+                word_is_flag = c == 45u8
+            }
+            if word_index == 0u64 && !word_is_flag {
+                mut_color = 0u8
+            } else if word_is_flag {
+                mut_color = 3u8
+            } else {
+                mut_color = 1u8
+            }
+        }
+        if i >= vs {
+            if mut_color != cur_color {
+                if mut_color == 0u8 { out.push_str(accent) }
+                else if mut_color == 2u8 { out.push_str(accent) }
+                else if mut_color == 3u8 { out.push_str(muted) }
+                else { out.push_str(reset) }
+                cur_color = mut_color
+            }
+            out.push_byte(c)
+        }
+        i += 1u64
+    }
+    out.push_str(reset)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn redraw(prompt: str, accent: str, line: Vec<u8>, cursor: u64, suggestion: str) needs { Shim } {
+    let bs: [u8] = line.view_of()
+    let cols_i: i32 = Shim.cols()
+    let cols: u64 = if cols_i > 8i32 { cols_i.to_u64() } else { 80u64 }
+    let prompt_w: u64 = visible_chars(prompt)
+    let avail: u64 = if cols > prompt_w + 2u64 { cols - prompt_w - 1u64 } else { 8u64 }
+    let total: u64 = char_count(bs)
+    let cur_char: u64 = char_count(bs[0u64..cursor])
+    let start_char: u64 = if cur_char > avail { cur_char - avail } else { 0u64 }
+    let end_char: u64 = if start_char + avail < total { start_char + avail } else { total }
+    let vs: u64 = char_to_byte(bs, start_char)
+    let ve: u64 = char_to_byte(bs, end_char)
+    out_str("\r")
+    out_str(prompt)
+    out_str(highlight_slice(bs, vs, ve, accent))
+    let show_sug: bool = suggestion.len() > 0u64 && cursor >= line.len() && total <= avail
+    if show_sug {
+        out_str("\u{001b}[38;5;240m")
+        out_str(suggestion)
+        out_str("\u{001b}[0m")
+        let back: u64 = char_count(std.bytes.of_str(suggestion))
+        if back > 0u64 {
+            out_str("\u{001b}[${back}D")
+        }
+    }
+    out_str("\u{001b}[K")
+    if cursor < ve {
+        let rest: u64 = char_count(bs[cursor..ve])
+        if rest > 0u64 {
+            out_str("\u{001b}[${rest}D")
+        }
+    }
+}
+
+struct SearchHit {
+    found: bool = false,
+    index: u64 = 0u64,
+    text: str = "",
+}
+
+fn ascii_lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+fn str_contains_ci(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if needle.len() > hay.len() { return false }
+    let limit: u64 = hay.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if ascii_lower(hay.byte(i + j)) != ascii_lower(needle.byte(j)) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn history_search(st: ShellState, query: str, before: u64) -> SearchHit {
+    let hit: SearchHit = SearchHit {}
+    let start: u64 = if before > st.history.len() { st.history.len() } else { before }
+    let i: u64 = start
+    while i > 0u64 {
+        i -= 1u64
+        let h: str = st.history[i]
+        if query.len() == 0u64 || str_contains_ci(h, query) {
+            hit.found = true
+            hit.index = i
+            hit.text = h.clone()
+            return hit
+        }
+    }
+    hit
+}
+
+fn redraw_search(query: str, hit: SearchHit) needs { Shim } {
+    out_str("\r")
+    out_str("\u{001b}[K")
+    out_str("\u{001b}[38;5;240m(reverse-i-search)\u{001b}[0m `")
+    out_str(query)
+    out_str("': ")
+    if hit.found { out_str(hit.text) }
+}
+
+fn handle_bracketed_paste(line: Vec<u8>, cursor: u64) -> CompResult needs { Shim } {
+    let pasted: std.bytes.Bytes = std.bytes.Bytes.new()
+    let done: bool = false
+    let last_cr: bool = false
+    while !done {
+        let b: i32 = Shim.read_byte()
+        if b < 0i32 { break }
+        let cu: u32 = b.to_u32()
+        if cu == 27u32 {
+            let n1: i32 = Shim.read_byte_timeout(40i32)
+            if n1 < 0i32 {
+                pasted.push_byte(27u8)
+                continue
+            }
+            if n1 == 91i32 {
+                let seq: std.bytes.Bytes = std.bytes.Bytes.new()
+                let seq_done: bool = false
+                while !seq_done {
+                    let x: i32 = Shim.read_byte_timeout(40i32)
+                    if x < 0i32 { break }
+                    let xc: u32 = x.to_u32()
+                    seq.push_byte(xc.to_u8())
+                    if xc >= 64u32 && xc <= 126u32 { seq_done = true }
+                }
+                let ss: str = std.text.from_utf8_lossy(seq.view_of())
+                if ss == "201~" { done = true }
+                continue
+            }
+            pasted.push_byte(27u8)
+            pasted.push_byte(n1.to_u8())
+            continue
+        }
+        if cu == 13u32 {
+            if !last_cr { pasted.push_byte(32u8) }
+            last_cr = true
+            continue
+        }
+        if cu == 10u32 {
+            if !last_cr { pasted.push_byte(32u8) }
+            last_cr = false
+            continue
+        }
+        last_cr = false
+        if cu == 9u32 {
+            pasted.push_byte(32u8)
+            continue
+        }
+        pasted.push_byte(cu.to_u8())
+    }
+    let pb: [u8] = pasted.view_of()
+    let nl: Vec<u8> = vec_insert_bytes(line, cursor, pb)
+    let plen: u64 = pasted.len()
+    CompResult { line: nl, cursor: cursor + plen }
+}
+
+fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let res: EditResult = EditResult {}
+    let line: Vec<u8> = Vec.with_capacity(64u64)
+    let cursor: u64 = 0u64
+    let hist_idx: u64 = st.history.len()
+    let hist_browsing: bool = false
+    let saved: Vec<u8> = []
+    let prompt: str = st.prompt
+    let accent: str = st.accent
+    let search_active: bool = false
+    let search_q: Vec<u8> = []
+    let search_before: u64 = st.history.len()
+    let search_found: bool = false
+    let search_text: str = ""
+    let search_saved_line: Vec<u8> = []
+    let search_saved_cursor: u64 = 0u64
+    redraw(prompt, accent, line, cursor, "")
+    out_str("\u{001b}]133;B\u{001b}\\")
+    let done: bool = false
+    while !done {
+        let b: i32 = Shim.read_byte()
+        if b == -1i32 {
+            res.eof = true
+            res.text = ""
+            return res
+        }
+        if b == -2i32 {
+            let _ = Shim.take_winch()
+            if search_active {
+                let q: str = std.text.from_utf8_lossy(search_q.view_of())
+                let hit: SearchHit = SearchHit { found: search_found, index: 0u64, text: search_text.clone() }
+                redraw_search(q, hit)
+            } else {
+                redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            }
+            continue
+        }
+        if b < 0i32 { continue }
+        let code: u32 = b.to_u32()
+        if search_active {
+            if code == 13u32 || code == 10u32 {
+                if search_found {
+                    out_str("\r\n")
+                    search_active = false
+                    res.text = search_text.clone()
+                    return res
+                }
+                line.clear()
+                let ri: u64 = 0u64
+                while ri < search_saved_line.len() { line.push(search_saved_line[ri]); ri += 1u64 }
+                cursor = search_saved_cursor
+                search_active = false
+                search_q.clear()
+                redraw(prompt, accent, line, cursor, "")
+                continue
+            }
+            if code == 3u32 {
+                out_str("^C\r\n")
+                search_active = false
+                search_q.clear()
+                line.clear()
+                cursor = 0u64
+                redraw(prompt, accent, line, cursor, "")
+                continue
+            }
+            if code == 7u32 || code == 27u32 {
+                line.clear()
+                let ri: u64 = 0u64
+                while ri < search_saved_line.len() { line.push(search_saved_line[ri]); ri += 1u64 }
+                cursor = search_saved_cursor
+                search_active = false
+                search_q.clear()
+                redraw(prompt, accent, line, cursor, "")
+                continue
+            }
+            if code == 18u32 {
+                let q: str = std.text.from_utf8_lossy(search_q.view_of())
+                let hit: SearchHit = history_search(st, q, search_before)
+                if hit.found {
+                    search_before = hit.index
+                    search_found = true
+                    search_text = hit.text.clone()
+                    redraw_search(q, hit)
+                } else {
+                    out_str("\u{0007}")
+                }
+                continue
+            }
+            if code == 127u32 || code == 8u32 {
+                if search_q.len() > 0u64 {
+                    let start: u64 = prev_char_boundary(search_q.view_of(), search_q.len())
+                    search_q = vec_delete(search_q, start, search_q.len())
+                }
+                search_before = st.history.len()
+                let q: str = std.text.from_utf8_lossy(search_q.view_of())
+                let hit: SearchHit = history_search(st, q, search_before)
+                if hit.found {
+                    search_before = hit.index
+                    search_found = true
+                    search_text = hit.text.clone()
+                } else {
+                    search_found = false
+                    search_text = ""
+                }
+                redraw_search(q, hit)
+                continue
+            }
+            if code >= 32u32 && code != 127u32 {
+                search_q.push(code.to_u8())
+                search_before = st.history.len()
+                let q: str = std.text.from_utf8_lossy(search_q.view_of())
+                let hit: SearchHit = history_search(st, q, search_before)
+                if hit.found {
+                    search_before = hit.index
+                    search_found = true
+                    search_text = hit.text.clone()
+                } else {
+                    search_found = false
+                    search_text = ""
+                }
+                redraw_search(q, hit)
+                continue
+            }
+            continue
+        }
+        if code == 18u32 {
+            sync_history(mut st)
+            search_saved_line.clear()
+            let ci: u64 = 0u64
+            while ci < line.len() { search_saved_line.push(line[ci]); ci += 1u64 }
+            search_saved_cursor = cursor
+            search_active = true
+            search_q.clear()
+            search_before = st.history.len()
+            search_found = false
+            search_text = ""
+            let hit: SearchHit = history_search(st, "", search_before)
+            if hit.found {
+                search_before = hit.index
+                search_found = true
+                search_text = hit.text.clone()
+            }
+            redraw_search("", hit)
+            continue
+        }
+        if code == 13u32 || code == 10u32 {
+            out_str("\r\n")
+            res.text = std.text.from_utf8_lossy(line.view_of())
+            return res
+        }
+        if code == 3u32 {
+            out_str("^C\r\n")
+            line.clear()
+            cursor = 0u64
+            hist_idx = st.history.len()
+            saved.clear()
+            redraw(prompt, accent, line, cursor, "")
+            continue
+        }
+        if code == 4u32 {
+            if line.len() == 0u64 {
+                out_str("\r\n")
+                res.eof = true
+                res.text = ""
+                return res
+            }
+            if cursor < line.len() {
+                let end: u64 = next_char_boundary(line.view_of(), cursor)
+                line = vec_delete(line, cursor, end)
+                redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            }
+            continue
+        }
+        if code == 127u32 || code == 8u32 {
+            if cursor > 0u64 {
+                let start: u64 = prev_char_boundary(line.view_of(), cursor)
+                line = vec_delete(line, start, cursor)
+                cursor = start
+                redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            }
+            continue
+        }
+        if code == 1u32 {
+            cursor = 0u64
+            redraw(prompt, accent, line, cursor, "")
+            continue
+        }
+        if code == 5u32 {
+            cursor = line.len()
+            redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            continue
+        }
+        if code == 2u32 {
+            if cursor > 0u64 { cursor = prev_char_boundary(line.view_of(), cursor) }
+            redraw(prompt, accent, line, cursor, "")
+            continue
+        }
+        if code == 6u32 {
+            if cursor < line.len() { cursor = next_char_boundary(line.view_of(), cursor) }
+            redraw(prompt, accent, line, cursor, "")
+            continue
+        }
+        if code == 11u32 {
+            line = vec_delete(line, cursor, line.len())
+            redraw(prompt, accent, line, cursor, "")
+            continue
+        }
+        if code == 21u32 {
+            line = vec_delete(line, 0u64, cursor)
+            cursor = 0u64
+            redraw(prompt, accent, line, cursor, "")
+            continue
+        }
+        if code == 23u32 {
+            if cursor > 0u64 {
+                let end: u64 = cursor
+                let p: u64 = cursor
+                while p > 0u64 && line[p - 1u64] == 32u8 { p -= 1u64 }
+                let q: u64 = p
+                while q > 0u64 && line[q - 1u64] != 32u8 { q -= 1u64 }
+                line = vec_delete(line, q, end)
+                cursor = q
+                redraw(prompt, accent, line, cursor, "")
+            }
+            continue
+        }
+        if code == 12u32 {
+            out_str("\u{001b}[2J\u{001b}[H")
+            redraw(prompt, accent, line, cursor, "")
+            continue
+        }
+        if code == 25u32 {
+            if cursor >= line.len() {
+                let sug: str = find_suggestion(st, std.text.from_utf8_lossy(line.view_of()))
+                if sug.len() > 0u64 {
+                    let sb: Vec<u8> = std.bytes.of_str(sug)
+                    line = vec_insert_bytes(line, cursor, sb.view_of())
+                    cursor = line.len()
+                    redraw(prompt, accent, line, cursor, "")
+                }
+            }
+            continue
+        }
+        if code == 9u32 {
+            let cr: CompResult = complete(mut st, line, cursor)
+            line = cr.line
+            cursor = cr.cursor
+            redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            continue
+        }
+        if code == 27u32 {
+            let b1: i32 = Shim.read_byte_timeout(40i32)
+            if b1 < 0i32 { continue }
+            if b1 == 91i32 || b1 == 79i32 {
+                let seq: std.bytes.Bytes = std.bytes.Bytes.new()
+                let seq_done: bool = false
+                while !seq_done {
+                    let x: i32 = Shim.read_byte_timeout(40i32)
+                    if x < 0i32 { break }
+                    let xc: u32 = x.to_u32()
+                    seq.push_byte(xc.to_u8())
+                    if xc >= 64u32 && xc <= 126u32 { seq_done = true }
+                }
+                let seqs: str = std.text.from_utf8_lossy(seq.view_of())
+                if b1 == 91i32 && seqs == "200~" {
+                    let pr: CompResult = handle_bracketed_paste(line, cursor)
+                    line = pr.line
+                    cursor = pr.cursor
+                    redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+                    continue
+                }
+                if seqs == "A" {
+                    if !hist_browsing {
+                        sync_history(mut st)
+                        hist_browsing = true
+                        hist_idx = st.history.len()
+                        saved.clear()
+                        let sb: Vec<u8> = std.bytes.of_str(std.text.from_utf8_lossy(line.view_of()))
+                        let j: u64 = 0u64
+                        while j < sb.len() { saved.push(sb[j]); j += 1u64 }
+                    }
+                    if hist_idx > 0u64 {
+                        hist_idx -= 1u64
+                        let hb: Vec<u8> = std.bytes.of_str(st.history[hist_idx])
+                        line.clear()
+                        let j: u64 = 0u64
+                        while j < hb.len() { line.push(hb[j]); j += 1u64 }
+                        cursor = line.len()
+                        redraw(prompt, accent, line, cursor, "")
+                    }
+                    continue
+                }
+                if seqs == "B" {
+                    if hist_browsing {
+                        if hist_idx + 1u64 < st.history.len() {
+                            hist_idx += 1u64
+                            let hb: Vec<u8> = std.bytes.of_str(st.history[hist_idx])
+                            line.clear()
+                            let j: u64 = 0u64
+                            while j < hb.len() { line.push(hb[j]); j += 1u64 }
+                            cursor = line.len()
+                            redraw(prompt, accent, line, cursor, "")
+                        } else {
+                            hist_idx = st.history.len()
+                            hist_browsing = false
+                            line.clear()
+                            let j: u64 = 0u64
+                            while j < saved.len() { line.push(saved[j]); j += 1u64 }
+                            cursor = line.len()
+                            redraw(prompt, accent, line, cursor, "")
+                        }
+                    }
+                    continue
+                }
+                if seqs == "C" {
+                    if cursor < line.len() { cursor = next_char_boundary(line.view_of(), cursor) }
+                    redraw(prompt, accent, line, cursor, "")
+                    continue
+                }
+                if seqs == "D" {
+                    if cursor > 0u64 { cursor = prev_char_boundary(line.view_of(), cursor) }
+                    redraw(prompt, accent, line, cursor, "")
+                    continue
+                }
+                if seqs == "H" || seqs == "1~" || seqs == "7~" {
+                    cursor = 0u64
+                    redraw(prompt, accent, line, cursor, "")
+                    continue
+                }
+                if seqs == "F" || seqs == "4~" || seqs == "8~" {
+                    cursor = line.len()
+                    redraw(prompt, accent, line, cursor, "")
+                    continue
+                }
+                if seqs == "3~" {
+                    if cursor < line.len() {
+                        let end: u64 = next_char_boundary(line.view_of(), cursor)
+                        line = vec_delete(line, cursor, end)
+                        redraw(prompt, accent, line, cursor, "")
+                    }
+                    continue
+                }
+            }
+            continue
+        }
+        if code >= 32u32 && code != 127u32 {
+            if code < 128u32 {
+                line = vec_insert(line, cursor, code.to_u8())
+                cursor += 1u64
+            } else {
+                let raw: u8 = code.to_u8()
+                line = vec_insert(line, cursor, raw)
+                cursor += 1u64
+            }
+            redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+        }
+    }
+    res
+}
+
+fn is_valid_name(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let c0: u8 = s.byte(0u64)
+    if !((c0 >= 65u8 && c0 <= 90u8) || (c0 >= 97u8 && c0 <= 122u8) || c0 == 95u8) { return false }
+    let i: u64 = 1u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if !((c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8) { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn abs_path(cwd: str, target: str) -> str {
+    if target.len() > 0u64 && target.byte(0u64) == 47u8 {
+        std.path.normalize(target)
+    } else {
+        std.path.normalize(std.path.join(cwd, target))
+    }
+}
+
+fn bcd_add(cwd: str) needs { Shim } {
+    let b: Vec<u8> = words_to_blob(["bcd", "add", "--", cwd.clone()])
+    let _ = Shim.spawn_detached(b.view_of())
+}
+
+fn change_dir(mut st: ShellState, target: str) needs { Shim, std.sys.Env } {
+    let next: str = if target.len() == 0u64 {
+        home_dir()
+    } else if target == "-" {
+        std.sys.Env.var("OLDPWD") ?? home_dir()
+    } else {
+        abs_path(st.cwd, target)
+    }
+    let pb: Vec<u8> = std.bytes.of_str(next)
+    let rc: i32 = Shim.chdir(pb.view_of())
+    if rc != 0i32 {
+        err_str("bsh: cd: ${target}: no such directory${nl()}")
+        st.code = 1u8
+        return
+    }
+    let old: str = st.cwd.clone()
+    st.cwd = next.clone()
+    set_env("PWD", next)
+    set_env("OLDPWD", old)
+    bcd_add(next)
+}
+
+fn is_dir_path(path: str) -> bool needs { Shim } {
+    let b: Vec<u8> = std.bytes.of_str(path)
+    Shim.is_dir(b.view_of()) != 0i32
+}
+
+fn jump_z(mut st: ShellState, args: Vec<str>) -> bool needs { Shim, std.sys.Env, std.sys.Process } {
+    let n: u64 = args.len()
+    if n == 0u64 {
+        change_dir(mut st, "")
+        return true
+    }
+    if n == 1u64 {
+        let a: str = args[0]
+        if a == "-" {
+            change_dir(mut st, "-")
+            return true
+        }
+        let p: str = if a.starts_with("/") { a.clone() } else { abs_path(st.cwd, a) }
+        if is_dir_path(p) {
+            change_dir(mut st, a)
+            return true
+        }
+    }
+    if n == 2u64 && args[0] == "--" {
+        change_dir(mut st, args[1])
+        return true
+    }
+    let qargs: Vec<str> = ["query", "--exclude", st.cwd.clone(), "--visit", "--"]
+    for a in args { qargs.push(a.clone()) }
+    let out: str = run_capture("bcd", qargs.view_of())
+    let picked: str = out.trim()
+    if picked.len() > 0u64 {
+        change_dir(mut st, picked)
+        return true
+    }
+    false
+}
+
+fn parse_u64_opt(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+fn parse_job_arg(words: Vec<str>) -> i32 {
+    if words.len() < 2u64 { return 0i32 }
+    let a: str = words[1]
+    let s: str = if a.starts_with("%") { a[1u64..].clone() } else { a.clone() }
+    match parse_u64_opt(s) {
+        .Some(n) => n.to_i32(),
+        .None => 0i32,
+    }
+}
+
+fn run_genpw(mut st: ShellState, words: Vec<str>) needs { Shim, std.sys.Process } {
+    let len: u64 = 24u64
+    let no_symbols: bool = false
+    let i: u64 = 1u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "-n" || a == "--no-symbols" {
+            no_symbols = true
+        } else if a == "-h" || a == "--help" {
+            out_str("usage: genpw [LENGTH] [-n/--no-symbols]${nl()}")
+            return
+        } else if a == "-l" || a == "--length" {
+            if i + 1u64 < words.len() {
+                i += 1u64
+                match parse_u64_opt(words[i]) {
+                    .Some(n) => if n > 0u64 { len = n },
+                    .None => (),
+                }
+            }
+        } else if a.starts_with("--length=") {
+            match parse_u64_opt(a[9u64..].clone()) {
+                .Some(n) => if n > 0u64 { len = n },
+                .None => (),
+            }
+        } else {
+            match parse_u64_opt(a) {
+                .Some(n) => if n > 0u64 { len = n },
+                .None => (),
+            }
+        }
+        i += 1u64
+    }
+    let classes: str = if no_symbols { "-lUn" } else { "-lUns" }
+    let len_s: str = "${len}"
+    let raw: str = run_capture("keepassxc-cli", ["generate", "-L", len_s, classes])
+    let pw: str = raw.trim().clone()
+    if pw.len() == 0u64 {
+        err_str("genpw: failed to generate password${nl()}")
+        st.code = 1u8
+        return
+    }
+    let _ = run_capture("wl-copy", ["--", pw.clone()])
+    out_str("${pw}${nl()}")
+    err_str("Copied to clipboard — clears in 30s.${nl()}")
+    let script: str = "sleep 30; test \"$$(wl-paste 2>/dev/null || true)\" = \"$$1\" && wl-copy -c"
+    let b: Vec<u8> = words_to_blob(["sh", "-c", script, "sh", pw])
+    let _ = Shim.spawn_detached(b.view_of())
+}
+
+fn unquote_sh_value(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let in_q: bool = false
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw.byte(i)
+        if in_q {
+            if c == 39u8 {
+                in_q = false
+                i += 1u64
+            } else {
+                out.push_byte(c)
+                i += 1u64
+            }
+        } else if c == 39u8 {
+            in_q = true
+            i += 1u64
+        } else if c == 92u8 && i + 1u64 < raw.len() {
+            out.push_byte(raw.byte(i + 1u64))
+            i += 2u64
+        } else {
+            out.push_byte(c)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn apply_sh_env_lines(text: str) needs { Shim } {
+    for raw in text.lines() {
+        let line: str = raw.trim()
+        if line.starts_with("export ") {
+            let spec: str = line[7u64..].clone()
+            let eq: u64 = find_byte(spec, 61u8)
+            if eq > 0u64 && eq < spec.len() {
+                let name: str = spec[0u64..eq].clone()
+                let val: str = unquote_sh_value(spec[eq + 1u64..].clone())
+                set_env(name, val)
+            }
+        } else if line.starts_with("unset ") {
+            let name: str = line[6u64..].trim().clone()
+            if name.len() > 0u64 { unset_env(name) }
+        }
+    }
+}
+
+fn last_slash(s: str) -> i64 {
+    let i: u64 = s.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.byte(i) == 47u8 { return i.to_i64() }
+    }
+    -1i64
+}
+
+fn nearest_envrc(cwd: str) -> str needs { std.sys.Fs } {
+    if cwd.len() == 0u64 { return "" }
+    let cur: str = cwd.clone()
+    let guard: u64 = 0u64
+    while guard < 128u64 {
+        let candidate: str = if cur == "/" {
+            "/.envrc"
+        } else if cur.ends_with("/") {
+            "${cur}.envrc"
+        } else {
+            "${cur}/.envrc"
+        }
+        let exists: bool = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false }
+        if exists { return candidate }
+        if cur == "/" { break }
+        let slash: i64 = last_slash(cur)
+        if slash <= 0i64 { break }
+        cur = cur[0u64..slash.to_u64()].clone()
+        guard += 1u64
+    }
+    ""
+}
+
+fn update_bdirenv(mut st: ShellState) needs { Shim, std.sys.Process, std.sys.Fs } {
+    let near: str = nearest_envrc(st.cwd)
+    if near == st.last_envrc { return }
+    st.last_envrc = near.clone()
+    let pid_s: str = std.text.show(Shim.getpid())
+    let res: CaptureResult = run_capture_full("bdirenv", ["hook", "exec", "--shell", "bash", "--session", pid_s])
+    if res.out.len() > 0u64 { apply_sh_env_lines(res.out) }
+    if res.err.len() > 0u64 {
+        let sep: str = nl()
+        err_str(res.err.replace("\n", sep))
+    }
+}
+
+fn base_name(s: str) -> str {
+    let slash: i64 = last_slash(s)
+    if slash >= 0i64 && slash.to_u64() + 1u64 < s.len() {
+        s[slash.to_u64() + 1u64..].clone()
+    } else {
+        s.clone()
+    }
+}
+
+fn skip_chime_name(name: str) -> bool {
+    name == "nvim" || name == "vim" || name == "emacs" || name == "hx" || name == "helix" ||
+    name == "bamp" || name == "ssh" || name == "fish" || name == "bash" || name == "zsh" ||
+    name == "tmux" || name == "screen" || name == "less" || name == "more" || name == "man" ||
+    name == "top" || name == "btop" || name == "htop" || name == "yazi" || name == "bfm"
+}
+
+fn maybe_chime(raw_line: str, status: u8, elapsed_ns: u64) needs { Shim } {
+    if elapsed_ns < 4_000_000_000u64 { return }
+    let trimmed: str = raw_line.trim()
+    let parts: Vec<str> = split_simple(trimmed)
+    if parts.len() == 0u64 { return }
+    let name: str = base_name(parts[0])
+    if skip_chime_name(name) { return }
+    let cue: str = if status == 0u8 { "done" } else { "fail" }
+    let b: Vec<u8> = words_to_blob(["bchime", "play", cue])
+    let _ = Shim.spawn_detached(b.view_of())
+}
+
+fn is_bcd_subcommand(s: str) -> bool {
+    s == "add" || s == "doctor" || s == "init" || s == "prune" || s == "query" || s == "remove" ||
+    s == "-h" || s == "--help" || s == "-V" || s == "--version"
+}
+
+fn handle_builtin(mut st: ShellState, words: Vec<str>) -> bool needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cmd: str = words[0]
+    if cmd == "cd" {
+        if words.len() >= 2u64 { change_dir(mut st, words[1].clone()) } else { change_dir(mut st, "") }
+        return true
+    }
+    if cmd == "bcd" && words.len() >= 2u64 && is_bcd_subcommand(words[1]) {
+        return false
+    }
+    if cmd == "z" || cmd == "tf" || cmd == "bcd" {
+        let rest: Vec<str> = []
+        let i: u64 = 1u64
+        while i < words.len() {
+            rest.push(words[i].clone())
+            i += 1u64
+        }
+        if cmd == "tf" && rest.len() == 0u64 {
+            change_dir(mut st, "")
+            return true
+        }
+        if !jump_z(mut st, rest) {
+            err_str("bsh: z: no match${nl()}")
+            st.code = 1u8
+        }
+        return true
+    }
+    if cmd == "pwd" {
+        out_str("${st.cwd}${nl()}")
+        return true
+    }
+    if cmd == "echo" {
+        let rest: Vec<str> = []
+        let i: u64 = 1u64
+        while i < words.len() { rest.push(words[i].clone()); i += 1u64 }
+        out_str("${join_words(rest.view_of())}${nl()}")
+        return true
+    }
+    if cmd == "exit" {
+        let code: u8 = if words.len() >= 2u64 {
+            match parse_u64_opt(words[1]) {
+                .Some(n) => (n & 255u64).to_u8(),
+                .None => 0u8,
+            }
+        } else { 0u8 }
+        st.exit = true
+        st.code = code
+        return true
+    }
+    if cmd == "export" {
+        if words.len() >= 2u64 {
+            let spec: str = words[1]
+            let eq: u64 = find_byte(spec, 61u8)
+            if eq > 0u64 && eq < spec.len() {
+                set_env(spec[0u64..eq].clone(), spec[eq + 1u64..].clone())
+            } else if words.len() >= 3u64 {
+                set_env(words[1], join_words(words[2..]))
+            }
+        }
+        return true
+    }
+    if cmd == "unset" {
+        let i: u64 = 1u64
+        while i < words.len() { unset_env(words[i]); i += 1u64 }
+        return true
+    }
+    if cmd == "alias" {
+        if words.len() >= 3u64 {
+            let name: str = words[1].clone()
+            let target: str = join_words(words[2..])
+            let found: bool = false
+            let i: u64 = 0u64
+            while i < st.aliases.len() {
+                if st.aliases[i].0 == name {
+                    st.aliases[i].1 = target.clone()
+                    found = true
+                    break
+                }
+                i += 1u64
+            }
+            if !found { st.aliases.push((name, target)) }
+        }
+        return true
+    }
+    if cmd == "jobs" {
+        let _ = Shim.print_jobs()
+        return true
+    }
+    if cmd == "fg" {
+        let id: i32 = parse_job_arg(words)
+        let rc: i32 = Shim.job_fg(id)
+        if rc < 0i32 {
+            err_str("bsh: fg: no such job${nl()}")
+            st.code = 1u8
+        } else {
+            st.code = (rc & 255i32).to_u8()
+        }
+        return true
+    }
+    if cmd == "bg" {
+        let id: i32 = parse_job_arg(words)
+        if Shim.job_bg(id) != 0i32 {
+            err_str("bsh: bg: no such job${nl()}")
+            st.code = 1u8
+        }
+        return true
+    }
+    if cmd == "disown" {
+        let id: i32 = parse_job_arg(words)
+        if Shim.job_disown(id) != 0i32 {
+            err_str("bsh: disown: no such job${nl()}")
+            st.code = 1u8
+        }
+        return true
+    }
+    if cmd == "wait" {
+        let id: i32 = parse_job_arg(words)
+        let rc: i32 = Shim.wait_jobs(id)
+        if rc < 0i32 {
+            err_str("bsh: wait: no such job${nl()}")
+            st.code = 127u8
+        } else {
+            st.code = (rc & 255i32).to_u8()
+        }
+        return true
+    }
+    if cmd == "source" || cmd == "." {
+        if words.len() >= 2u64 {
+            match read_opt_text(words[1]) {
+                .Some(text) => load_config_text(mut st, text),
+                .None => {
+                    err_str("bsh: source: cannot read ${words[1]}${nl()}")
+                    st.code = 1u8
+                },
+            }
+        }
+        return true
+    }
+    if cmd == "genpw" {
+        run_genpw(mut st, words)
+        return true
+    }
+    if cmd == "clear" {
+        out_str("\u{001b}[2J\u{001b}[H")
+        return true
+    }
+    if cmd == "history" {
+        let i: u64 = 0u64
+        while i < st.history.len() {
+            out_str("${st.history[i]}${nl()}")
+            i += 1u64
+        }
+        return true
+    }
+    false
+}
+
+struct EnvSave {
+    name: str = "",
+    old: Option<str> = Option.None,
+}
+
+struct PrepCmd {
+    words: Vec<str> = [],
+    saved: Vec<EnvSave> = [],
+}
+
+fn has_glob_chars(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == 42u8 || c == 63u8 || c == 91u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn glob_match_at(pat: str, pi: u64, text: str, ti: u64) -> bool {
+    let pn: u64 = pat.len()
+    let tn: u64 = text.len()
+    let p: u64 = pi
+    let t: u64 = ti
+    while p < pn {
+        let c: u8 = pat.byte(p)
+        if c == 42u8 {
+            let np: u64 = p + 1u64
+            let q: u64 = np
+            while q < pn && pat.byte(q) == 42u8 { q += 1u64 }
+            if q == pn { return true }
+            let k: u64 = t
+            loop {
+                if glob_match_at(pat, q, text, k) { return true }
+                if k >= tn { return false }
+                k += 1u64
+            }
+        }
+        if t >= tn { return false }
+        if c == 63u8 {
+            p += 1u64
+            t += 1u64
+            continue
+        }
+        if c == 91u8 {
+            let j: u64 = p + 1u64
+            let neg: bool = false
+            if j < pn && (pat.byte(j) == 33u8 || pat.byte(j) == 94u8) {
+                neg = true
+                j += 1u64
+            }
+            let matched: bool = false
+            let closed: bool = false
+            let first: bool = true
+            while j < pn {
+                let ch: u8 = pat.byte(j)
+                if ch == 93u8 && !first {
+                    closed = true
+                    j += 1u64
+                    break
+                }
+                first = false
+                if j + 2u64 < pn && pat.byte(j + 1u64) == 45u8 && pat.byte(j + 2u64) != 93u8 {
+                    let lo: u8 = ch
+                    let hi: u8 = pat.byte(j + 2u64)
+                    let tc: u8 = text.byte(t)
+                    if tc >= lo && tc <= hi { matched = true }
+                    j += 3u64
+                } else {
+                    if ch == text.byte(t) { matched = true }
+                    j += 1u64
+                }
+            }
+            if !closed {
+                if 91u8 != text.byte(t) { return false }
+                p += 1u64
+                t += 1u64
+                continue
+            }
+            let ok: bool = if neg { !matched } else { matched }
+            if !ok { return false }
+            p = j
+            t += 1u64
+            continue
+        }
+        if c != text.byte(t) { return false }
+        p += 1u64
+        t += 1u64
+    }
+    t == tn
+}
+
+fn glob_match(pat: str, text: str) -> bool {
+    glob_match_at(pat, 0u64, text, 0u64)
+}
+
+fn join_fs(dir: str, name: str) -> str {
+    if dir == "/" { "/${name}" }
+    else if dir.ends_with("/") { "${dir}${name}" }
+    else { "${dir}/${name}" }
+}
+
+fn join_disp(disp: str, name: str) -> str {
+    if disp.len() == 0u64 { name.clone() }
+    else if disp == "/" { "/${name}" }
+    else if disp.ends_with("/") { "${disp}${name}" }
+    else { "${disp}/${name}" }
+}
+
+fn glob_expand(pattern: str, cwd: str) -> Vec<str> needs { std.sys.Fs } {
+    let fss: Vec<str> = []
+    let disps: Vec<str> = []
+    if pattern.starts_with("/") {
+        fss.push("/")
+        disps.push("/")
+    } else {
+        fss.push(cwd.clone())
+        disps.push("")
+    }
+    let segs: Vec<str> = pattern.split("/")
+    for seg in segs {
+        if seg.len() == 0u64 { continue }
+        let nfss: Vec<str> = []
+        let ndisps: Vec<str> = []
+        let seg_glob: bool = has_glob_chars(seg)
+        let si: u64 = 0u64
+        while si < fss.len() {
+            let fs: str = fss[si]
+            let disp: str = disps[si]
+            if seg_glob {
+                let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(fs)? } catch { std.sys.IoError { .. } => [] }
+                for e in entries {
+                    let name: str = e.name
+                    if name == "." || name == ".." { continue }
+                    if !seg.starts_with(".") && name.starts_with(".") { continue }
+                    if glob_match(seg, name) {
+                        nfss.push(join_fs(fs, name))
+                        ndisps.push(join_disp(disp, name))
+                    }
+                }
+            } else {
+                let nfs: str = join_fs(fs, seg)
+                let exists: bool = try { std.sys.Fs.exists(nfs)? } catch { std.sys.IoError { .. } => false }
+                if exists {
+                    nfss.push(nfs)
+                    ndisps.push(join_disp(disp, seg))
+                }
+            }
+            si += 1u64
+        }
+        fss = nfss
+        disps = ndisps
+    }
+    if pattern.ends_with("/") {
+        let di: u64 = 0u64
+        while di < disps.len() {
+            if !disps[di].ends_with("/") { disps[di] = "${disps[di]}/" }
+            di += 1u64
+        }
+    }
+    disps.sort()
+    disps
+}
+
+fn expand_stage_words(st: ShellState, raw_words: [str], raw_lits: [bool], cwd: str, status: i32) -> Vec<str> needs { std.sys.Fs, Shim, std.sys.Process, std.sys.Env } {
+    let out: Vec<str> = []
+    if raw_words.len() == 0u64 { return out }
+    let words: Vec<str> = []
+    let lits: Vec<bool> = []
+    let first: str = raw_words[0]
+    let matched: bool = false
+    let ai: u64 = 0u64
+    while ai < st.aliases.len() {
+        if st.aliases[ai].0 == first {
+            let target: Vec<str> = split_simple(st.aliases[ai].1)
+            for t in target {
+                words.push(t.clone())
+                lits.push(false)
+            }
+            matched = true
+            break
+        }
+        ai += 1u64
+    }
+    if !matched {
+        words.push(first.clone())
+        lits.push(if raw_lits.len() > 0u64 { raw_lits[0] } else { false })
+    }
+    let i: u64 = 1u64
+    while i < raw_words.len() {
+        words.push(raw_words[i].clone())
+        lits.push(if i < raw_lits.len() { raw_lits[i] } else { false })
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < words.len() {
+        let raw_w: str = words[j]
+        let w: str = resolve_substitutions(raw_w, status)
+        let lit: bool = j < lits.len() && lits[j]
+        if !lit && has_glob_chars(w) {
+            let ge: Vec<str> = glob_expand(w, cwd)
+            if ge.len() > 0u64 {
+                for g in ge { out.push(g.clone()) }
+            } else {
+                out.push(w.clone())
+            }
+        } else {
+            out.push(w.clone())
+        }
+        j += 1u64
+    }
+    out
+}
+
+fn prepare_stage(st: ShellState, raw_words: [str], raw_lits: [bool], status: i32) -> PrepCmd needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let prep: PrepCmd = PrepCmd {}
+    let i: u64 = 0u64
+    while i < raw_words.len() {
+        let w: str = raw_words[i]
+        let eq: u64 = find_byte(w, 61u8)
+        if eq > 0u64 && eq + 1u64 <= w.len() && is_valid_name(w[0u64..eq]) {
+            let name: str = w[0u64..eq].clone()
+            let raw_val: str = w[eq + 1u64..].clone()
+            let val: str = resolve_substitutions(raw_val, status)
+            let old: Option<str> = std.sys.Env.var(name)
+            set_env(name, val)
+            prep.saved.push(EnvSave { name: name, old: old })
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    let rest: Vec<str> = []
+    let rest_lits: Vec<bool> = []
+    while i < raw_words.len() {
+        rest.push(raw_words[i].clone())
+        rest_lits.push(if i < raw_lits.len() { raw_lits[i] } else { false })
+        i += 1u64
+    }
+    let words: Vec<str> = expand_stage_words(st, rest.view_of(), rest_lits.view_of(), st.cwd, status)
+    for w in words { prep.words.push(w.clone()) }
+    prep
+}
+
+fn restore_env(saved: Vec<EnvSave>) needs { Shim } {
+    for s in saved {
+        match s.old {
+            .Some(v) => set_env(s.name, v),
+            .None => unset_env(s.name),
+        }
+    }
+}
+
+fn execute_pipeline(mut st: ShellState, stages: [SimpleCmd], background: bool, label: str) needs { Shim, std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if stages.len() == 0u64 { return }
+    if stages.len() == 1u64 && !background {
+        let stg: SimpleCmd = stages[0]
+        let prep: PrepCmd = prepare_stage(st, stg.words.view_of(), stg.literal_flags.view_of(), st.code.to_i32())
+        if prep.words.len() == 0u64 && stg.redirs.len() == 0u64 {
+            st.code = 0u8
+            return
+        }
+        if prep.words.len() > 0u64 && stg.redirs.len() == 0u64 {
+            st.code = 0u8
+            if handle_builtin(mut st, prep.words) {
+                restore_env(prep.saved)
+                return
+            }
+        }
+        let ns: SimpleCmd = SimpleCmd {}
+        for w in prep.words { ns.words.push(w.clone()) }
+        for r in stg.redirs { ns.redirs.push(Redir { kind: r.kind, path: r.path.clone() }) }
+        let plan_stages: Vec<SimpleCmd> = []
+        plan_stages.push(ns)
+        let rc: i32 = run_pipeline_shim(plan_stages.view_of(), false, label)
+        restore_env(prep.saved)
+        st.code = (rc & 255i32).to_u8()
+        return
+    }
+    let plan_stages: Vec<SimpleCmd> = []
+    let saved_all: Vec<EnvSave> = []
+    let si: u64 = 0u64
+    while si < stages.len() {
+        let stg: SimpleCmd = stages[si]
+        let ns: SimpleCmd = SimpleCmd {}
+        let raw: Vec<str> = []
+        for w in stg.words { raw.push(w.clone()) }
+        if si == 0u64 {
+            let prep: PrepCmd = prepare_stage(st, raw.view_of(), stg.literal_flags.view_of(), st.code.to_i32())
+            for w in prep.words { ns.words.push(w.clone()) }
+            let sj: u64 = 0u64
+            while sj < prep.saved.len() {
+                let one: EnvSave = EnvSave { name: prep.saved[sj].name.clone(), old: prep.saved[sj].old.clone() }
+                saved_all.push(one)
+                sj += 1u64
+            }
+        } else {
+            let words: Vec<str> = expand_stage_words(st, raw.view_of(), stg.literal_flags.view_of(), st.cwd, st.code.to_i32())
+            for w in words { ns.words.push(w.clone()) }
+        }
+        for r in stg.redirs { ns.redirs.push(Redir { kind: r.kind, path: r.path.clone() }) }
+        plan_stages.push(ns)
+        si += 1u64
+    }
+    if plan_stages.len() == 0u64 || plan_stages[0u64].words.len() == 0u64 {
+        restore_env(saved_all)
+        return
+    }
+    let rc: i32 = run_pipeline_shim(plan_stages.view_of(), background, label)
+    restore_env(saved_all)
+    if background {
+        st.code = 0u8
+    } else {
+        st.code = (rc & 255i32).to_u8()
+    }
+}
+
+fn execute_line(mut st: ShellState, raw_line: str) needs { Shim, std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let trimmed: str = raw_line.trim()
+    if trimmed.len() == 0u64 { return }
+    let parsed: CommandLine = parse_commands(raw_line, st.code.to_i32())
+    if parsed.err.len() > 0u64 {
+        err_str("bsh: ${parsed.err}${nl()}")
+        st.code = 2u8
+        return
+    }
+    if parsed.fallback {
+        let rc: i32 = run_words_shim(["fish", "-c", raw_line.clone()], false, trimmed)
+        st.code = (rc & 255i32).to_u8()
+        return
+    }
+    let last_conn: u8 = 0u8
+    let idx: u64 = 0u64
+    while idx < parsed.items.len() {
+        let item: ListItem = parsed.items[idx]
+        let run_it: bool = if last_conn == 1u8 {
+            st.code == 0u8
+        } else if last_conn == 2u8 {
+            st.code != 0u8
+        } else {
+            true
+        }
+        if run_it {
+            if item.background {
+                execute_pipeline(mut st, item.stages.view_of(), true, strip_bg_label(trimmed))
+            } else {
+                execute_pipeline(mut st, item.stages.view_of(), false, trimmed)
+            }
+        }
+        last_conn = item.connector
+        idx += 1u64
+    }
+}
+
+fn append_history_line(line: str) -> u64 needs { Shim, std.sys.Env, std.sys.Fs } {
+    let clean: str = line.replace("\n", " ").replace("\r", " ")
+    let dir: str = "${home_dir()}/.local/share/bsh"
+    let dir_ok: bool = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !dir_ok { return 0u64 }
+    let path: str = "${dir}/history"
+    let pb: Vec<u8> = std.bytes.of_str(path)
+    let lb: Vec<u8> = std.bytes.of_str(clean)
+    let rc: i32 = Shim.history_append(pb.view_of(), lb.view_of())
+    if rc > 0i32 { rc.to_u64() } else { 0u64 }
+}
+
+fn add_history(mut st: ShellState, line: str) needs { std.sys.Fs, std.sys.Env, Shim } {
+    if line.len() == 0u64 { return }
+    let last_same: bool = st.history.len() > 0u64 && st.history[st.history.len() - 1u64] == line
+    if !last_same {
+        st.history.push(line.clone())
+        st.history_size += append_history_line(line)
+    }
+    if st.history.len() > 2000u64 {
+        let drop: u64 = st.history.len() - 2000u64
+        let kept: Vec<str> = []
+        let i: u64 = drop
+        while i < st.history.len() { kept.push(st.history[i].clone()); i += 1u64 }
+        st.history = kept
+    }
+}
+
+fn is_bash_word(w: str) -> bool {
+    w == "if" || w == "then" || w == "elif" || w == "else" || w == "fi" ||
+    w == "for" || w == "while" || w == "until" || w == "do" || w == "done" ||
+    w == "case" || w == "esac" || w == "function" || w == "select" || w == "coproc" ||
+    w == "time" || w == "trap" || w == "set" || w == "source" || w == "." ||
+    w == "eval" || w == "exec" || w == "read" || w == "shift" || w == "return" ||
+    w == "local" || w == "declare" || w == "typeset" || w == "let" || w == "in" ||
+    w == "command" || w == "unalias" || w == "ulimit" || w == "umask" ||
+    w == "hash" || w == "builtin" || w == "enable" || w == "getopts" || w == "!" ||
+    w == "[[" || w == "mapfile" || w == "readarray" || w == "shopt" || w == "compgen" ||
+    w == "complete" || w == "bind" || w == "readonly"
+}
+
+fn needs_bash_script(script: str) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = script.len()
+    let cur: std.bytes.Bytes = std.bytes.Bytes.new()
+    let started: bool = false
+    let in_single: bool = false
+    let in_double: bool = false
+    let esc: bool = false
+    let at_cmd_start: bool = true
+    while i < n {
+        let c: u8 = script.byte(i)
+        if esc {
+            cur.push_byte(c)
+            started = true
+            esc = false
+            i += 1u64
+            continue
+        }
+        if in_single {
+            cur.push_byte(c)
+            if c == 39u8 { in_single = false }
+            i += 1u64
+            continue
+        }
+        if in_double {
+            cur.push_byte(c)
+            if c == 92u8 { esc = true }
+            else if c == 34u8 { in_double = false }
+            else if c == 36u8 && i + 1u64 < n {
+                let nx: u8 = script.byte(i + 1u64)
+                if nx == 123u8 { return true }
+                if nx == 40u8 && i + 2u64 < n && script.byte(i + 2u64) == 40u8 { return true }
+            }
+            i += 1u64
+            continue
+        }
+        if c == 92u8 {
+            if i + 1u64 < n && script.byte(i + 1u64) == 10u8 { return true }
+            esc = true
+            i += 1u64
+            continue
+        }
+        if c == 39u8 {
+            in_single = true
+            started = true
+            at_cmd_start = false
+            i += 1u64
+            continue
+        }
+        if c == 34u8 {
+            in_double = true
+            started = true
+            at_cmd_start = false
+            i += 1u64
+            continue
+        }
+        if c == 36u8 && i + 1u64 < n && (script.byte(i + 1u64) == 39u8 || script.byte(i + 1u64) == 34u8) { return true }
+        if c == 35u8 && !started {
+            while i < n && script.byte(i) != 10u8 { i += 1u64 }
+            continue
+        }
+        if c == 43u8 && i + 1u64 < n && script.byte(i + 1u64) == 61u8 { return true }
+        if c == 61u8 && i + 1u64 < n && script.byte(i + 1u64) == 40u8 { return true }
+        if c >= 48u8 && c <= 57u8 && c != 50u8 && i + 1u64 < n && script.byte(i + 1u64) == 62u8 { return true }
+        if c == 60u8 && i + 1u64 < n && (script.byte(i + 1u64) == 60u8 || script.byte(i + 1u64) == 40u8) { return true }
+        if c == 62u8 && i + 1u64 < n && script.byte(i + 1u64) == 40u8 { return true }
+        if c == 62u8 && i + 1u64 < n && script.byte(i + 1u64) == 38u8 {
+            let ok_dup: bool = i >= 1u64 && script.byte(i - 1u64) == 50u8 && i + 2u64 < n && script.byte(i + 2u64) == 49u8
+            if !ok_dup { return true }
+        }
+        if c == 40u8 && at_cmd_start && !started { return true }
+        if c == 40u8 && i + 1u64 < n && script.byte(i + 1u64) == 40u8 { return true }
+        if c == 91u8 && i + 1u64 < n && script.byte(i + 1u64) == 91u8 { return true }
+        if c == 124u8 && i + 1u64 < n && script.byte(i + 1u64) == 38u8 { return true }
+        if c == 38u8 && i + 2u64 < n && script.byte(i + 1u64) == 62u8 && script.byte(i + 2u64) == 62u8 { return true }
+        if c == 123u8 || c == 125u8 {
+            if started {
+                if is_bash_word(std.text.from_utf8_lossy(cur.view_of())) { return true }
+                cur.clear()
+                started = false
+            }
+            return true
+        }
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 || c == 124u8 || c == 38u8 || c == 59u8 ||
+           c == 60u8 || c == 62u8 || c == 40u8 || c == 41u8 {
+            if started {
+                if is_bash_word(std.text.from_utf8_lossy(cur.view_of())) { return true }
+                cur.clear()
+                started = false
+            }
+            if c == 10u8 || c == 13u8 || c == 124u8 || c == 38u8 || c == 59u8 { at_cmd_start = true }
+            i += 1u64
+            continue
+        }
+        cur.push_byte(c)
+        started = true
+        at_cmd_start = false
+        i += 1u64
+    }
+    started && is_bash_word(std.text.from_utf8_lossy(cur.view_of()))
+}
+
+fn read_all_stdin() -> str needs { std.sys.Stdio } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let n: u64 = try { std.sys.Stdio.read_in(mut b)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+fn init_script_state() -> ShellState needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let st: ShellState = ShellState {}
+    st.cwd = std.sys.Env.var("PWD") ?? home_dir()
+    if st.cwd.len() == 0u64 { st.cwd = home_dir() }
+    load_config_file(mut st, "${home_dir()}/.config/bsh/config")
+    if std.sys.Env.var("BSH_SUBST") is .None {
+        update_bdirenv(mut st)
+    }
+    st
+}
+
+fn run_script_text(mut st: ShellState, script: str, noexec: bool) -> u8 needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if needs_bash_script(script) {
+        let argv: Vec<str> = if noexec { ["bash", "-n", "-c", script.clone()] } else { ["bash", "-c", script.clone()] }
+        let rc: i32 = run_words_shim(argv.view_of(), false, "script")
+        return (rc & 255i32).to_u8()
+    }
+    if noexec {
+        let parsed: CommandLine = parse_commands(script, 0i32)
+        if parsed.err.len() > 0u64 {
+            err_str("bsh: syntax error: ${parsed.err}\n")
+            return 2u8
+        }
+        return 0u8
+    }
+    execute_line(mut st, script)
+    st.code
+}
+
+fn interactive_run() -> u8 needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let st: ShellState = ShellState {}
+    st.cwd = std.sys.Env.var("PWD") ?? home_dir()
+    if st.cwd.len() == 0u64 { st.cwd = home_dir() }
+    st.accent = accent_ansi()
+    st.prompt = build_prompt(st.accent, abbrev_home(st.cwd, home_dir()), git_branch(st.cwd))
+    load_history(mut st)
+    load_config_file(mut st, "${home_dir()}/.config/bsh/config")
+    let _ = Shim.init()
+    let _ = Shim.enter_raw()
+    out_str("\u{001b}[?2004h")
+    while !st.exit {
+        let _ = Shim.reap_jobs()
+        update_bdirenv(mut st)
+        sync_history(mut st)
+        st.prompt = build_prompt(st.accent, abbrev_home(st.cwd, home_dir()), git_branch(st.cwd))
+        emit_prompt_integration(st)
+        out_str("\u{001b}]133;A\u{001b}\\")
+        let ed: EditResult = read_line(mut st)
+        if ed.eof {
+            break
+        }
+        let text: str = ed.text
+        if text.trim().len() == 0u64 { continue }
+        add_history(mut st, text)
+        out_str("\u{001b}]133;C\u{001b}\\")
+        let t0: u64 = std.perf.now_ns()
+        execute_line(mut st, text)
+        let elapsed: u64 = std.perf.now_ns() - t0
+        maybe_chime(text, st.code, elapsed)
+        out_str("\u{001b}]133;D;${st.code}\u{001b}\\")
+        out_str("\u{001b}[?2004h")
+    }
+    out_str("\u{001b}[?2004l")
+    let _ = Shim.leave_raw()
+    st.code
+}
+
+fn run() -> u8 needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let _ = Shim.init()
+    let args: Vec<str> = std.os.args()
+    let command: Option<str> = Option.None
+    let script_file: str = ""
+    let noexec: bool = false
+    let mut_i: u64 = 0u64
+    while mut_i < args.len() {
+        let a: str = args[mut_i]
+        if a == "-h" || a == "--help" {
+            out_str("bsh — minimal Blood shell\nusage: bsh [-l] [-c COMMAND | FILE]\n")
+            return 0u8
+        }
+        if a == "-v" || a == "--version" {
+            out_str("${VERSION}\n")
+            return 0u8
+        }
+        if a == "-c" {
+            if mut_i + 1u64 >= args.len() {
+                err_str("bsh: -c requires a command\n")
+                return 2u8
+            }
+            command = Option.Some { value: args[mut_i + 1u64].clone() }
+            mut_i += 2u64
+            continue
+        }
+        if a == "-n" || a == "--noexec" {
+            noexec = true
+            mut_i += 1u64
+            continue
+        }
+        if a == "-l" || a == "--login" || a == "-i" || a == "--interactive" || a == "-s" {
+            mut_i += 1u64
+            continue
+        }
+        if a.starts_with("-") && a.len() > 1u64 && a.byte(0u64) == 45u8 && !a.starts_with("--") {
+            let mut_j: u64 = 1u64
+            let mut_has_c: bool = false
+            while mut_j < a.len() {
+                if a.byte(mut_j) == 99u8 { mut_has_c = true }
+                if a.byte(mut_j) == 110u8 { noexec = true }
+                mut_j += 1u64
+            }
+            if mut_has_c {
+                if mut_i + 1u64 >= args.len() {
+                    err_str("bsh: -c requires a command\n")
+                    return 2u8
+                }
+                command = Option.Some { value: args[mut_i + 1u64].clone() }
+                mut_i += 2u64
+                continue
+            }
+            mut_i += 1u64
+            continue
+        }
+        if script_file.len() == 0u64 {
+            script_file = a.clone()
+        }
+        mut_i += 1u64
+    }
+    let st: ShellState = init_script_state()
+    if command is .Some(cmd) {
+        return run_script_text(mut st, cmd, noexec)
+    }
+    if script_file.len() > 0u64 {
+        match read_opt_text(script_file) {
+            .Some(text) => return run_script_text(mut st, text, noexec),
+            .None => {
+                err_str("bsh: cannot read ${script_file}\n")
+                return 127u8
+            },
+        }
+    }
+    if Shim.is_tty() == 0i32 {
+        let text: str = read_all_stdin()
+        if text.len() == 0u64 { return st.code }
+        return run_script_text(mut st, text, noexec)
+    }
+    interactive_run()
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess,
+        Shim,
+    } {
+        run()
+    }
+}

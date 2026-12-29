@@ -1,0 +1,266 @@
+namespace bsh
+
+test "bsh: split simple words and join" {
+    let w: Vec<str> = split_simple("  echo   hello world  ")
+    assert w.len() == 3u64
+    assert w[0] == "echo"
+    assert w[1] == "hello"
+    assert w[2] == "world"
+    assert join_words(w.view_of()) == "echo hello world"
+}
+
+test "bsh: words to blob uses nul separators" {
+    let b: Vec<u8> = words_to_blob(["ab", "c"])
+    assert b.len() == 5u64
+    assert b[0] == 97u8 && b[1] == 98u8 && b[2] == 0u8
+    assert b[3] == 99u8 && b[4] == 0u8
+}
+
+test "bsh: utf8 editing helpers" {
+    let s: str = "aé中"
+    let bs: Vec<u8> = std.bytes.of_str(s)
+    assert char_count(bs.view_of()) == 3u64
+    assert prev_char_boundary(bs.view_of(), 1u64) == 0u64
+    assert prev_char_boundary(bs.view_of(), 3u64) == 1u64
+    assert next_char_boundary(bs.view_of(), 1u64) == 3u64
+    assert next_char_boundary(bs.view_of(), 3u64) == 6u64
+}
+
+test "bsh: vector insert and delete" {
+    let v: Vec<u8> = std.bytes.of_str("ac")
+    let v2: Vec<u8> = vec_insert(v, 1u64, 98u8)
+    assert std.text.from_utf8_lossy(v2.view_of()) == "abc"
+    let v3: Vec<u8> = vec_delete(v2, 1u64, 2u64)
+    assert std.text.from_utf8_lossy(v3.view_of()) == "ac"
+    let ins: Vec<u8> = std.bytes.of_str("XY")
+    let v4: Vec<u8> = vec_insert_bytes(v, 1u64, ins.view_of())
+    assert std.text.from_utf8_lossy(v4.view_of()) == "aXYc"
+}
+
+test "bsh: parse quotes escapes comments and status" {
+    provide { std.sys.SystemEnv } {
+        let p: CommandLine = parse_commands("echo 'a b' \"c d\" e\\ f $?", 7i32)
+        assert p.err.len() == 0u64
+        assert !p.fallback
+        assert p.items.len() == 1u64
+        let st: SimpleCmd = p.items[0].stages[0]
+        assert st.words.len() == 5u64
+        assert st.words[0] == "echo"
+        assert st.words[1] == "a b"
+        assert st.words[2] == "c d"
+        assert st.words[3] == "e f"
+        assert resolve_status(st.words[4], 7i32) == "7"
+    }
+}
+
+test "bsh: parse pipelines redirections and connectors" {
+    provide { std.sys.SystemEnv } {
+        let p: CommandLine = parse_commands("echo hi | tr a-z A-Z > out.txt && echo ok; false || echo no", 0i32)
+        assert p.err.len() == 0u64
+        assert p.items.len() == 4u64
+        assert p.items[0].stages.len() == 2u64
+        assert p.items[0].stages[1].redirs.len() == 1u64
+        assert p.items[0].stages[1].redirs[0].kind == 1u8
+        assert p.items[0].stages[1].redirs[0].path == "out.txt"
+        assert p.items[0].connector == 1u8
+        assert p.items[1].connector == 0u8
+        assert p.items[2].connector == 2u8
+        assert p.items[3].connector == 0u8
+        let q: CommandLine = parse_commands("sleep 1 &", 0i32)
+        assert q.items.len() == 1u64 && q.items[0].background
+        let r: CommandLine = parse_commands("cat < in.txt 2> err.txt 2>&1", 0i32)
+        assert r.err.len() == 0u64
+        assert r.items[0].stages[0].redirs.len() == 3u64
+        assert r.items[0].stages[0].redirs[1].kind == 3u8
+        assert r.items[0].stages[0].redirs[2].kind == 6u8
+        let comment: CommandLine = parse_commands("echo hi # ignored", 0i32)
+        assert !comment.fallback && comment.items[0].stages[0].words.len() == 2u64
+        let par: CommandLine = parse_commands("echo (date)", 0i32)
+        assert !par.fallback && par.err.len() == 0u64
+        assert par.items[0].stages[0].words.len() == 2u64
+        assert par.items[0].stages[0].words[1].contains(SUBST_MARKER)
+        let pd: CommandLine = parse_commands("echo $(date)", 0i32)
+        assert !pd.fallback && pd.items[0].stages[0].words[1].contains(SUBST_MARKER)
+        let pb: CommandLine = parse_commands("echo `date`", 0i32)
+        assert !pb.fallback && pb.items[0].stages[0].words[1].contains(SUBST_MARKER)
+        let nested: CommandLine = parse_commands("echo (echo (date))", 0i32)
+        assert !nested.fallback && nested.items[0].stages[0].words[1].contains(SUBST_MARKER)
+        let bad: CommandLine = parse_commands("echo 'unterminated", 0i32)
+        assert bad.err.len() > 0u64
+        let missing: CommandLine = parse_commands("echo hi >", 0i32)
+        assert missing.err.len() > 0u64
+    }
+}
+
+test "bsh: history unescape and suggestions" {
+    assert unescape_history("a\\\\ b") == "a\\ b"
+    let st: ShellState = ShellState {}
+    st.history.push("echo one")
+    st.history.push("echo only")
+    assert find_suggestion(st, "echo o") == "nly"
+    assert find_suggestion(st, "echo on") == "ly"
+    assert find_suggestion(st, "zzz") == ""
+}
+
+test "bsh: hex pairs and paths" {
+    assert hex_pair("51899b", 0u64, 0i32) == 81i32
+    assert hex_pair("51899b", 2u64, 0i32) == 137i32
+    assert hex_pair("zz", 0u64, 9i32) == 9i32
+    assert abs_path("/a/b", "../c") == "/a/c"
+    assert abs_path("/a/b", "/x/y") == "/x/y"
+    assert is_valid_name("FOO_1")
+    assert !is_valid_name("1FOO")
+}
+
+test "bsh: env unquote and job helpers" {
+    assert unquote_sh_value("'hello world'") == "hello world"
+    assert unquote_sh_value("'it'\\''s'") == "it's"
+    assert parse_job_arg(["fg", "%3"]) == 3i32
+    assert parse_job_arg(["fg"]) == 0i32
+    assert base_name("/usr/bin/nvim") == "nvim"
+    assert skip_chime_name("nvim")
+    assert !skip_chime_name("make")
+}
+
+test "bsh: encode pipeline plan" {
+    let st: SimpleCmd = SimpleCmd {}
+    st.words.push("echo")
+    st.words.push("hi")
+    st.redirs.push(Redir { kind: 2u8, path: "/tmp/x" })
+    let stages: Vec<SimpleCmd> = []
+    stages.push(st)
+    let b: Vec<u8> = encode_pipeline(stages.view_of())
+    assert b.len() == 37u64
+    assert b[0] == 1u8 && b[4] == 2u8 && b[8] == 4u8 && b[12] == 101u8
+    assert b[22] == 1u8 && b[26] == 2u8 && b[27] == 6u8 && b[31] == 47u8
+}
+
+test "bsh: glob matching and quoted literal flags" {
+    provide { std.sys.SystemEnv } {
+        assert glob_match("*.txt", "a.txt")
+        assert !glob_match("*.txt", "a.md")
+        assert glob_match("file?.txt", "file1.txt")
+        assert glob_match("[ab]*", "apple")
+        assert !glob_match("[!a]*", "apple")
+        assert glob_match("a*b*c", "axxbxxc")
+        let p: CommandLine = parse_commands("echo '*.txt' *.txt", 0i32)
+        assert p.items[0].stages[0].literal_flags[1]
+        assert !p.items[0].stages[0].literal_flags[2]
+    }
+}
+
+test "bsh: token span and completion escaping" {
+    let s: Vec<u8> = std.bytes.of_str("cat dir\\ with\\ space/a")
+    let sp: TokenSpan = token_span(s.view_of(), s.len())
+    assert sp.start == 4u64
+    assert sp.end == s.len()
+    assert !sp.first
+    assert unescape_token("dir\\ with\\ space/a") == "dir with space/a"
+    assert escape_candidate("dir with space/a") == "dir\\ with\\ space/a"
+    let s2: Vec<u8> = std.bytes.of_str("echo hi | gr")
+    let sp2: TokenSpan = token_span(s2.view_of(), s2.len())
+    assert sp2.first
+    assert sp2.start == 10u64
+}
+
+test "bsh fuzz: lexer parser and plan encoding are total" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let src: str = std.draw.ascii_str(mut t, 96u64)
+    provide { std.sys.Env.Test } {
+        let lex: LexResult = lex_line(src, 1i32)
+        assert lex.tokens.len() >= 0u64
+        let cmd: CommandLine = parse_commands(src, 1i32)
+        if cmd.err.len() == 0u64 && !cmd.fallback {
+            for item in cmd.items {
+                assert item.stages.len() > 0u64
+                let plan: Vec<u8> = encode_pipeline(item.stages.view_of())
+                assert plan.len() >= 4u64
+                for st in item.stages {
+                    assert st.words.len() > 0u64 || st.redirs.len() > 0u64
+                }
+            }
+        }
+    }
+}
+
+test "bsh fuzz: completion escaping roundtrips and spans stay in bounds" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s: str = std.draw.utf8_str(mut t, 48u64)
+    let esc: str = escape_candidate(s)
+    assert unescape_token(esc) == s
+    let line: Vec<u8> = std.bytes.of_str(esc)
+    let sp: TokenSpan = token_span(line.view_of(), line.len())
+    assert sp.start <= sp.end && sp.end <= line.len()
+    let sp0: TokenSpan = token_span(line.view_of(), 0u64)
+    assert sp0.start == 0u64 && sp0.end <= line.len()
+}
+
+test "bsh fuzz: glob matcher is total and literal identity holds" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let text: str = std.draw.ascii_str(mut t, 48u64)
+    let pat: str = std.draw.ascii_str(mut t, 48u64)
+    let _ = glob_match(pat, text)
+    assert glob_match("*", text)
+    if !has_glob_chars(text) {
+        assert glob_match(text, text)
+    }
+}
+
+test "bsh fuzz: history search and status resolution are total" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let q: str = std.draw.utf8_str(mut t, 32u64)
+    let st: ShellState = ShellState {}
+    st.history.push("echo alpha")
+    st.history.push("git status")
+    let hit: SearchHit = history_search(st, q, st.history.len())
+    assert hit.found == false || hit.index < st.history.len()
+    let got: str = resolve_status("a${STATUS_SENTINEL}b", 42i32)
+    assert got == "a42b"
+}
+
+test "bsh: command substitution marker encoding" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    append_subst_marker(mut b, "echo hi")
+    let s: str = std.text.from_utf8_lossy(b.view_of())
+    let mp: MarkerParse = parse_marker(s, 0u64)
+    assert mp.ok
+    assert mp.cmd == "echo hi"
+    assert mp.next == s.len()
+    let no: MarkerParse = parse_marker("plain", 0u64)
+    assert !no.ok
+}
+
+test "bsh: multiline lexing and bash fallback detection" {
+    provide { std.sys.Env.Test } {
+        let p: CommandLine = parse_commands("echo one\necho two\n# comment\necho three", 0i32)
+        assert p.err.len() == 0u64
+        assert p.items.len() == 3u64
+        assert needs_bash_script("for i in 1 2; do echo $$i; done")
+        assert needs_bash_script("cat <<'EOF'\nhello\nEOF")
+        assert needs_bash_script("if true; then echo yes; fi")
+        assert needs_bash_script("set -euo pipefail; false")
+        assert needs_bash_script("echo \"$${#LINEAR_API_KEY}\"")
+        assert !needs_bash_script("echo hi | tr a-z A-Z")
+        assert !needs_bash_script("echo 'if for while done'")
+    }
+}
+
+test "bsh: deferred env marker round-trips the variable name" {
+    provide { std.sys.Env.Test } {
+        let marker: str = env_value("HOME", 0i32)
+        assert marker.len() > 0u64
+        let mp: MarkerParse = parse_env_marker(marker, 0u64)
+        assert mp.ok && mp.cmd == "HOME" && mp.next == marker.len()
+    }
+}
+
+test "bsh: redirection-only stage is valid" {
+    provide { std.sys.Env.Test } {
+        let p: CommandLine = parse_commands("> out.log && echo ok", 0i32)
+        assert p.err.len() == 0u64
+        assert p.items.len() == 2u64
+        assert p.items[0].stages[0].words.len() == 0u64
+        assert p.items[0].stages[0].redirs.len() == 1u64
+        assert p.items[0].stages[0].redirs[0].path == "out.log"
+    }
+}
