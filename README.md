@@ -12,6 +12,7 @@ Personal Blood applications for the desktop, audio and Discord workflows.
 | [`bcava`](bcava/) | PipeWire/PulseAudio monitor spectrum visualizer |
 | [`bplay`](bplay/) | Native ALSA FLAC playback and decode-to-WAV CLI |
 | [`bscarlett`](bscarlett/) | Rootless Focusrite Scarlett mixer control through ALSA |
+| [`bsh`](bsh/) | Fast interactive shell with raw-mode line editing, job control and fish history import |
 | [`bshell`](bshell/) | Wayland layer-shell desktop bar and panels built on GTK4 |
 
 ## Build and test
@@ -25,8 +26,8 @@ blood build -o <binary>
 ```
 
 The current toolchain is Blood 0.0.25 with Clang 16+. Desktop builds need the
-system libraries named in each app's `package.blood` (ALSA, PulseAudio, GTK4
-layer shell and Vulkan for `bshell`).
+system libraries named in each app's `package.blood` (ALSA, PulseAudio,
+Wayland/EGL for `binkfield`, and GTK4 layer shell and Vulkan for `bshell`).
 
 `bbot` takes its Discord token from the `DISCORD_TOKEN` environment variable.
 Local `.envrc` files are ignored and are never committed.
