@@ -1663,18 +1663,16 @@ fn tool_candidates(words: Vec<str>, token: str) -> Vec<str> needs { std.sys.Proc
     out
 }
 
-fn complete(mut st: ShellState, line: Vec<u8>, cursor: u64) -> CompResult needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let bs: [u8] = line.view_of()
+fn completion_candidates(mut st: ShellState, bs: [u8], cursor: u64) -> Vec<str> needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let span: TokenSpan = token_span(bs, cursor)
     let ts: u64 = span.start
     let te: u64 = span.end
     let token: str = std.text.from_utf8_lossy(bs[ts..te])
     let first: bool = span.first
-    if first && token.len() == 0u64 {
-        out_str("\u{0007}")
-        return res_unchanged(line, cursor)
-    }
     let candidates: Vec<str> = []
+    if first && token.len() == 0u64 {
+        return candidates
+    }
     if first && !token.contains("/") {
         load_commands(mut st)
         for c in st.commands {
@@ -1695,6 +1693,52 @@ fn complete(mut st: ShellState, line: Vec<u8>, cursor: u64) -> CompResult needs 
             for c in pc { candidates.push(c.clone()) }
         }
     }
+    candidates
+}
+
+fn completion_suffix(token: str, cands: [str]) -> str {
+    if cands.len() == 0u64 { return "" }
+    let picked: str = if cands.len() == 1u64 {
+        cands[0].clone()
+    } else {
+        let pref: str = common_prefix(cands)
+        if pref.len() > token.len() { pref } else { cands[0].clone() }
+    }
+    if picked.len() <= token.len() || !picked.starts_with(token) { return "" }
+    let suffix: str = picked[token.len()..].clone()
+    if cands.len() == 1u64 && !picked.ends_with("/") { return "${suffix} " }
+    suffix
+}
+
+fn completion_suggestion(mut st: ShellState, bs: [u8], cursor: u64) -> str needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if cursor != bs.len() { return "" }
+    let span: TokenSpan = token_span(bs, cursor)
+    if span.start == span.end { return "" }
+    let token: str = std.text.from_utf8_lossy(bs[span.start..span.end])
+    let cands: Vec<str> = completion_candidates(mut st, bs, cursor)
+    completion_suffix(token, cands.view_of())
+}
+
+fn suggest(mut st: ShellState, line: Vec<u8>, cursor: u64) -> str needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if cursor != line.len() || line.len() == 0u64 { return "" }
+    let text: str = std.text.from_utf8_lossy(line.view_of())
+    let hist: str = find_suggestion(st, text)
+    if hist.len() > 0u64 { return hist }
+    completion_suggestion(mut st, line.view_of(), cursor)
+}
+
+fn complete(mut st: ShellState, line: Vec<u8>, cursor: u64) -> CompResult needs { Shim, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let bs: [u8] = line.view_of()
+    let span: TokenSpan = token_span(bs, cursor)
+    let ts: u64 = span.start
+    let te: u64 = span.end
+    let token: str = std.text.from_utf8_lossy(bs[ts..te])
+    let first: bool = span.first
+    if first && token.len() == 0u64 {
+        out_str("\u{0007}")
+        return res_unchanged(line, cursor)
+    }
+    let candidates: Vec<str> = completion_candidates(mut st, bs, cursor)
     if candidates.len() == 0u64 {
         out_str("\u{0007}")
         return res_unchanged(line, cursor)
@@ -1845,6 +1889,7 @@ fn redraw(prompt: str, accent: str, line: Vec<u8>, cursor: u64, suggestion: str)
     out_str("\r")
     out_str(prompt)
     out_str(highlight_slice(bs, vs, ve, accent))
+    out_str("\u{001b}[K")
     let show_sug: bool = suggestion.len() > 0u64 && cursor >= line.len() && total <= avail
     if show_sug {
         out_str("\u{001b}[38;5;240m")
@@ -1855,7 +1900,6 @@ fn redraw(prompt: str, accent: str, line: Vec<u8>, cursor: u64, suggestion: str)
             out_str("\u{001b}[${back}D")
         }
     }
-    out_str("\u{001b}[K")
     if cursor < ve {
         let rest: u64 = char_count(bs[cursor..ve])
         if rest > 0u64 {
@@ -2009,7 +2053,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
                 let hit: SearchHit = SearchHit { found: search_found, index: 0u64, text: search_text.clone() }
                 redraw_search(q, hit)
             } else {
-                redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+                redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
             }
             continue
         }
@@ -2145,7 +2189,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
             if cursor < line.len() {
                 let end: u64 = next_char_boundary(line.view_of(), cursor)
                 line = vec_delete(line, cursor, end)
-                redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+                redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
             }
             continue
         }
@@ -2154,7 +2198,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
                 let start: u64 = prev_char_boundary(line.view_of(), cursor)
                 line = vec_delete(line, start, cursor)
                 cursor = start
-                redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+                redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
             }
             continue
         }
@@ -2165,7 +2209,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
         }
         if code == 5u32 {
             cursor = line.len()
-            redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
             continue
         }
         if code == 2u32 {
@@ -2209,7 +2253,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
         }
         if code == 25u32 {
             if cursor >= line.len() {
-                let sug: str = find_suggestion(st, std.text.from_utf8_lossy(line.view_of()))
+                let sug: str = suggest(mut st, line, cursor)
                 if sug.len() > 0u64 {
                     let sb: Vec<u8> = std.bytes.of_str(sug)
                     line = vec_insert_bytes(line, cursor, sb.view_of())
@@ -2223,7 +2267,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
             let cr: CompResult = complete(mut st, line, cursor)
             line = cr.line
             cursor = cr.cursor
-            redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
             continue
         }
         if code == 27u32 {
@@ -2244,7 +2288,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
                     let pr: CompResult = handle_bracketed_paste(line, cursor)
                     line = pr.line
                     cursor = pr.cursor
-                    redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+                    redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
                     continue
                 }
                 if seqs == "A" {
@@ -2330,7 +2374,7 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
                 line = vec_insert(line, cursor, raw)
                 cursor += 1u64
             }
-            redraw(prompt, accent, line, cursor, find_suggestion(st, std.text.from_utf8_lossy(line.view_of())))
+            redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
         }
     }
     res

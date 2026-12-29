@@ -102,6 +102,15 @@ test "bsh: history unescape and suggestions" {
     assert find_suggestion(st, "zzz") == ""
 }
 
+test "bsh: completion suffixes suggest ghost text" {
+    assert completion_suffix("gi", ["git"]) == "t "
+    assert completion_suffix("sr", ["src/"]) == "c/"
+    assert completion_suffix("gi", ["git", "gitui"]) == "t"
+    assert completion_suffix("a", ["ab", "ac"]) == "b"
+    assert completion_suffix("git", ["git"]) == ""
+    assert completion_suffix("zz", ["git"]) == ""
+}
+
 test "bsh: hex pairs and paths" {
     assert hex_pair("51899b", 0u64, 0i32) == 81i32
     assert hex_pair("51899b", 2u64, 0i32) == 137i32

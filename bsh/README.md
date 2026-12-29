@@ -4,7 +4,7 @@ Minimal interactive shell in Blood, built as a fast replacement for fish on this
 
 ## Implemented
 
-- Raw-mode line editor: UTF-8 cursor movement, Backspace/Delete, Ctrl-A/E/B/F/K/U/W/L, history Up/Down, Ctrl-R incremental reverse search, Ctrl-Y autosuggestion accept, lone-Escape timeout, horizontal scrolling for long lines, and idle resize redraw.
+- Raw-mode line editor: UTF-8 cursor movement, Backspace/Delete, Ctrl-A/E/B/F/K/U/W/L, history Up/Down, Ctrl-R incremental reverse search, fish-style inline suggestions from history and completion candidates with Ctrl-Y accept, lone-Escape timeout, horizontal scrolling for long lines, and idle resize redraw.
 - Bracketed paste mode enabled/restored around foreground programs, with safe single-line paste insertion.
 - Basic input highlighting: first command word in the theme accent, flags/quotes/comments muted.
 - Prompt with abbreviated cwd and git branch, colored from `~/.config/hypr/accent-text-hex`.
