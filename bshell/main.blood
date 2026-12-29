@@ -9,7 +9,7 @@ usage: bshell [options]
        bshell ipc call TARGET FUNCTION [ARGS...]
 
 options:
-      --height N      bar height in pixels (default: 36)
+      --height N      bar height in pixels (default: 46)
       --font NAME     font family and size (default: OpenMono 13)
       --seconds N     exit after N seconds (0 = run forever)
       --print         print the current status line and exit
@@ -48,7 +48,7 @@ priv extern service BShellShim {
 }
 
 pub struct Options {
-    pub height: u32 = 36u32,
+    pub height: u32 = 46u32,
     pub font: str = "OpenMono 13",
     pub seconds: u64 = 0u64,
     pub print_only: bool = false,

@@ -3,8 +3,10 @@
 Animated liquid Ink Field wallpaper: a Blood process driving a direct Wayland
 layer-shell background surface with a GLES 3 fragment shader through EGL.
 
-The shader domain-warps a small fBm field into slow liquid contours, caustic
-veins, a soft pool, and a flowing sheen. Palette and Attunement state come from
+The shader drifts a low-contrast fBm ink wash along a slow, divergence-free
+curl-noise current, with a pastel haze, two broad soft-focus caustic ribbons
+and slow drifting light pools instead of sharp contours. Palette and
+Attunement state come from
 `~/.config/theme/palette.json` and `~/.config/theme/attunement.json`; colour
 changes ease over about a second, and mode/context/mood changes from `battune`
 flow through without restarting the surface.

@@ -135,10 +135,10 @@ static const char *FS_LIQUID =
     "  float v = 0.0;\n"
     "  float a = 0.5;\n"
     "  mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);\n"
-    "  for (int i = 0; i < 4; i++) {\n"
+    "  for (int i = 0; i < 3; i++) {\n"
     "    v += a * vnoise(p);\n"
     "    p = rot * p * 2.02;\n"
-    "    a *= 0.5;\n"
+    "    a *= 0.42;\n"
     "  }\n"
     "  return v;\n"
     "}\n"
@@ -146,34 +146,57 @@ static const char *FS_LIQUID =
     "  vec2 uv = v_uv;\n"
     "  float aspect = u_res.x / max(u_res.y, 1.0);\n"
     "  vec2 p = (uv - 0.5) * vec2(aspect, 1.0) * 2.0;\n"
-    "  float t = u_time * (0.014 + 0.008 * u_pulse) + u_seed * 0.001;\n"
-    "  vec2 off = vec2(u_seed * 0.017, u_seed * 0.031);\n"
-    "  vec2 q = vec2(fbm(p * 1.02 + off + vec2(0.0, t)), fbm(p * 1.02 + off + vec2(5.2, -t * 0.8)));\n"
-    "  vec2 r = vec2(fbm(p * 1.28 + 2.85 * q + off * 0.45 + vec2(1.7, 9.2) + 0.14 * t),\n"
-    "                fbm(p * 1.28 + 2.85 * q + off * 0.45 + vec2(8.3, 2.8) - 0.11 * t));\n"
-    "  float f = fbm(p * 1.05 + 3.05 * r + off * 0.22 + vec2(2.1, 7.4));\n"
-    "  float h = f + 0.30 * r.x;\n"
-    "  float bands = abs(fract(h * 2.10 + 0.14 * t + 0.08 * r.y) - 0.5);\n"
-    "  float vein = smoothstep(0.10, 0.0, bands);\n"
-    "  float vein2 = smoothstep(0.050, 0.0, abs(fract(h * 4.2 - 0.09 * t) - 0.5));\n"
-    "  float broad = smoothstep(0.27, 0.80, h);\n"
-    "  float pool = smoothstep(0.59, 0.96, f + 0.24 * r.y);\n"
-    "  vec3 col = mix(u_bg_dim, u_bg, clamp(0.45 + 0.50 * f + (uv.y - 0.5) * 0.20, 0.0, 1.0));\n"
-    "  col = mix(col, u_surface, broad * (0.44 + 0.22 * u_energy));\n"
-    "  col += u_accent * vein * (0.12 + 0.16 * u_energy + 0.07 * u_pulse);\n"
-    "  col += u_accent * vein2 * (0.025 + 0.035 * u_pulse);\n"
-    "  col += u_accent_text * pool * (0.07 + 0.09 * u_pulse);\n"
-    "  float sheen = pow(clamp(1.0 - abs(0.5 - fract(h * 1.55 + 0.065 * t)) * 2.0, 0.0, 1.0), 5.0);\n"
-    "  col += u_accent_text * sheen * (0.055 + 0.070 * u_pulse);\n"
-    "  col += u_accent * smoothstep(0.56, 1.0, r.x) * (0.045 + 0.060 * u_energy);\n"
+    "  float t = u_time * (0.014 + 0.005 * u_pulse) + u_seed * 0.001;\n"
+    "  vec2 off = vec2(u_seed * 0.013, u_seed * 0.023);\n"
+    "  vec2 s = p * 0.82 + off + vec2(0.05 * sin(t * 0.55 + 0.8), -0.18 * t);\n"
+    "  float psi = fbm(s * 0.90 + vec2(0.0, t * 0.30));\n"
+    "  float e = 0.075;\n"
+    "  float psi_x = fbm((s + vec2(e, 0.0)) * 0.90 + vec2(0.0, t * 0.30));\n"
+    "  float psi_y = fbm((s + vec2(0.0, e)) * 0.90 + vec2(0.0, t * 0.30));\n"
+    "  vec2 curl = vec2(psi_y - psi, -(psi_x - psi)) / e;\n"
+    "  vec2 w = s + curl * 0.38 + vec2(0.0, 0.10 * sin(t * 0.32));\n"
+    "  float f = fbm(w);\n"
+    "  float g = fbm(s * 1.15 + curl * 0.25 + vec2(3.7, 1.9) - vec2(0.0, t * 0.22));\n"
+    "  float h = fbm(w * 1.06 + 1.4 * vec2(f - 0.5, g - 0.5) + vec2(7.3, 2.1) - vec2(0.0, t * 0.12));\n"
+    "  float wash = smoothstep(0.22, 0.86, f);\n"
+    "  float bloom = smoothstep(0.48, 0.96, f * 0.74 + g * 0.44 + 0.04);\n"
+    "  float veil = smoothstep(0.42, 0.96, g * 0.82 + f * 0.26);\n"
+    "  float deep = smoothstep(0.34, 0.92, g * 0.55 + h * 0.55);\n"
+    "  vec3 pastel = mix(u_accent_text, vec3(1.0), 0.28);\n"
+    "  float line_field = f * 0.60 + g * 0.42;\n"
+    "  float wave_a = 0.5 + 0.5 * sin(line_field * 24.0 + 0.6 * h + t * 0.55);\n"
+    "  float wave_b = 0.5 + 0.5 * sin((g * 0.70 + h * 0.45) * 20.0 + 1.3 - t * 0.42);\n"
+    "  float line = max(pow(wave_a, 4.5), pow(wave_b, 5.5) * 0.60);\n"
+    "  float glow = max(wave_a * wave_a, wave_b * wave_b * 0.55);\n"
+    "  float haze = 0.5 + 0.5 * sin(line_field * 8.0 + 0.8 * h + t * 0.28);\n"
+    "  vec3 col = mix(u_bg_dim, u_bg, clamp(0.34 + 0.44 * f + (uv.y - 0.5) * 0.16, 0.0, 1.0));\n"
+    "  col = mix(col, u_surface, wash * (0.42 + 0.12 * u_energy));\n"
+    "  col += u_accent * deep * (0.045 + 0.035 * u_energy);\n"
+    "  col += u_accent * bloom * (0.075 + 0.050 * u_energy);\n"
+    "  col += u_accent * wash * 0.030;\n"
+    "  col += u_accent_text * veil * (0.050 + 0.035 * u_pulse);\n"
+    "  vec3 dream = mix(u_surface, pastel, 0.28);\n"
+    "  float hz = smoothstep(0.32, 0.95, haze) * (0.24 + 0.06 * u_energy);\n"
+    "  col = mix(col, dream, hz);\n"
+    "  float ot = u_time * (0.014 + 0.005 * u_pulse);\n"
+    "  vec2 o1 = vec2(0.55 * sin(ot * 0.35 + 1.2), 0.30 * cos(ot * 0.28 + 0.4) - 0.25 * sin(ot * 0.20));\n"
+    "  vec2 o2 = vec2(-0.65 * cos(ot * 0.24 + 0.7), 0.35 * sin(ot * 0.31 + 1.9));\n"
+    "  vec2 dp1 = p - o1;\n"
+    "  vec2 dp2 = p - o2;\n"
+    "  float orb1 = exp(-dot(dp1, dp1) * 1.1);\n"
+    "  float orb2 = exp(-dot(dp2, dp2) * 1.5);\n"
+    "  col += pastel * ((orb1 * 0.060 + orb2 * 0.042) * (0.70 + 0.30 * u_pulse));\n"
+    "  col += u_accent * glow * (0.075 + 0.030 * u_energy);\n"
+    "  col += pastel * line * (0.075 + 0.030 * u_pulse);\n"
     "  vec2 rp = p - (u_ripple_center - 0.5) * vec2(aspect, 1.0) * 2.0;\n"
     "  float rr = length(rp);\n"
-    "  float ring = smoothstep(0.065, 0.0, abs(rr - u_ripple_radius));\n"
-    "  col += u_accent_text * ring * u_ripple_alpha * 0.45;\n"
+    "  float ring = smoothstep(0.085, 0.0, abs(rr - u_ripple_radius));\n"
+    "  col += pastel * ring * u_ripple_alpha * 0.26;\n"
     "  float vig = smoothstep(1.55, 0.35, length((uv - 0.5) * vec2(1.0, 1.35)));\n"
-    "  col *= mix(0.74, 1.0, vig);\n"
-    "  float n = hash21(gl_FragCoord.xy * 0.7 + u_seed);\n"
-    "  col += (n - 0.5) * 0.012;\n"
+    "  col *= mix(0.88, 1.0, vig);\n"
+    "  col *= 0.94 + 0.06 * sin(u_time * 0.18 + u_seed * 0.01);\n"
+    "  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));\n"
+    "  col += (ign - 0.5) * 0.012;\n"
     "  frag = vec4(max(col, vec3(0.0)), 1.0);\n"
     "}\n";
 
@@ -191,6 +214,24 @@ static void unpack_color(unsigned int c, float out[3]) {
     out[0] = (float)((c >> 16) & 255u) / 255.0f;
     out[1] = (float)((c >> 8) & 255u) / 255.0f;
     out[2] = (float)(c & 255u) / 255.0f;
+}
+
+static void calm_surface(const float bg[3], unsigned int c, float out[3]) {
+    float src[3];
+    unpack_color(c, src);
+    for (int i = 0; i < 3; i++) {
+        out[i] = bg[i] + (src[i] - bg[i]) * 0.55f;
+    }
+}
+
+static void calm_accent(unsigned int c, float out[3]) {
+    unpack_color(c, out);
+    float peak = out[0] > out[1] ? out[0] : out[1];
+    if (out[2] > peak) peak = out[2];
+    float scale = peak > 0.50f ? 0.50f / peak : 1.0f;
+    for (int i = 0; i < 3; i++) {
+        out[i] *= scale;
+    }
 }
 
 static GLuint compile_shader(GLenum type, const char *src) {
@@ -407,8 +448,8 @@ static int render_frame(InkField *f) {
         f->cur_pulse += (f->tgt_pulse - f->cur_pulse) * k;
         f->cur_seed = f->tgt_seed;
         if (f->ripple_alpha > 0.001f) {
-            f->ripple_radius += dt * 0.45f;
-            f->ripple_alpha *= expf(-dt * 2.2f);
+            f->ripple_radius += dt * 0.30f;
+            f->ripple_alpha *= expf(-dt * 1.5f);
             if (f->ripple_alpha < 0.002f) f->ripple_alpha = 0.0f;
         }
     }
@@ -609,9 +650,9 @@ void bw_set_state(void *handle, unsigned int bg, unsigned int bg_dim, unsigned i
     if (!f) return;
     unpack_color(bg, f->tgt_bg);
     unpack_color(bg_dim, f->tgt_bg_dim);
-    unpack_color(surface, f->tgt_surface);
-    unpack_color(accent, f->tgt_accent);
-    unpack_color(accent_text, f->tgt_accent_text);
+    calm_surface(f->tgt_bg, surface, f->tgt_surface);
+    calm_accent(accent, f->tgt_accent);
+    calm_accent(accent_text, f->tgt_accent_text);
     if (!isfinite(energy)) energy = 0.3f;
     if (!isfinite(pulse)) pulse = 0.3f;
     if (!isfinite(seed)) seed = 17.0f;

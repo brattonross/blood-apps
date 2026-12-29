@@ -13,7 +13,7 @@ priv fn cbuf_text(buf: [u8]) -> str {
 
 test "options and parsers" {
     let o: Options = parse_options([])
-    assert o.error is .None && o.height == 36u32 && o.seconds == 0u64 && !o.print_only
+    assert o.error is .None && o.height == 46u32 && o.seconds == 0u64 && !o.print_only
     assert o.font == "OpenMono 13"
     let p: Options = parse_options(["--height=40", "--font", "Mono 12", "--seconds", "2", "--print"])
     assert p.error is .None && p.height == 40u32 && p.font == "Mono 12" && p.seconds == 2u64 && p.print_only

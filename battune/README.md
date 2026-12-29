@@ -12,11 +12,11 @@ time of day, manual mood wheel) and writes a small state that drives:
   happen every ~10 minutes during transitions, and not at all at steady midday/night.
 - **Mood-modulated theme** — `theme-engine.py` applies the same state to the active palette
   (warmth, saturation, lightness, accent shift) while preserving contrast floors and the
-  light/dark mode you chose. The palette leans earthy/natural and muted: general slate blue,
-  deep-work petrol teal, build ochre amber, listening heather, browsing sage green, gaming
-  dusk indigo, night slate indigo and idle celadon. Manual moods steer the accent while
-  keeping context influence: calm → sage green, focused → graphite slate, restless → vivid
-  violet, low → deep slate, lit → golden amber; auto follows the active context hue. Ground
+  light/dark mode you chose. The palette leans rich and vivid: general warm stone,
+  deep-work emerald, build golden amber, listening orchid, browsing sage, gaming vermilion,
+  night indigo and idle sea-glass. Manual moods steer the accent while keeping context
+  influence: calm → sage green, focused → emerald green, restless → acid lime, low → muted
+  clay, lit → golden amber; auto follows the active context hue. Ground
   and surface get a subtle tint from the accent, sky drift nudges warmth/coolness slightly
   through the day, and album-art tinting stays a light accent/surface kiss.
 - **Steady context transitions** — focus changes do not immediately rewrite the theme. Deep

@@ -160,22 +160,22 @@ pub fn context_base(c: Context) -> Attunement {
         .DeepWork => Attunement {
             context: c,
             energy: 0.22,
-            warmth: -0.12,
-            saturation: 0.78,
-            lightness: -0.03,
-            accent_shift: -147.0,
-            accent_saturation: 0.42,
+            warmth: -0.10,
+            saturation: 1.18,
+            lightness: -0.02,
+            accent_shift: 170.0,
+            accent_saturation: 1.05,
             pulse: 0.14,
             sound_gain: 0.55,
         },
         .Build => Attunement {
             context: c,
             energy: 0.72,
-            warmth: 0.22,
-            saturation: 0.98,
+            warmth: 0.20,
+            saturation: 1.12,
             lightness: 0.01,
-            accent_shift: 52.0,
-            accent_saturation: 0.48,
+            accent_shift: 63.0,
+            accent_saturation: 1.10,
             pulse: 0.58,
             sound_gain: 0.88,
         },
@@ -183,32 +183,32 @@ pub fn context_base(c: Context) -> Attunement {
             context: c,
             energy: 0.45,
             warmth: 0.08,
-            saturation: 0.95,
+            saturation: 1.15,
             lightness: 0.0,
-            accent_shift: -57.0,
-            accent_saturation: 0.42,
+            accent_shift: -50.0,
+            accent_saturation: 1.05,
             pulse: 0.46,
             sound_gain: 0.34,
         },
         .Browsing => Attunement {
             context: c,
             energy: 0.34,
-            warmth: 0.10,
-            saturation: 0.80,
+            warmth: 0.08,
+            saturation: 1.10,
             lightness: 0.01,
-            accent_shift: 163.0,
-            accent_saturation: 0.36,
+            accent_shift: 126.0,
+            accent_saturation: 1.05,
             pulse: 0.24,
             sound_gain: 0.62,
         },
         .Gaming => Attunement {
             context: c,
             energy: 0.62,
-            warmth: -0.35,
-            saturation: 0.72,
-            lightness: -0.05,
-            accent_shift: -92.0,
-            accent_saturation: 0.42,
+            warmth: -0.30,
+            saturation: 1.15,
+            lightness: -0.04,
+            accent_shift: 28.0,
+            accent_saturation: 1.10,
             pulse: 0.32,
             sound_gain: 0.0,
             sound_transpose: -3,
@@ -217,11 +217,11 @@ pub fn context_base(c: Context) -> Attunement {
         .Night => Attunement {
             context: c,
             energy: 0.14,
-            warmth: -0.32,
-            saturation: 0.66,
-            lightness: -0.09,
+            warmth: -0.26,
+            saturation: 0.95,
+            lightness: -0.08,
             accent_shift: -110.0,
-            accent_saturation: 0.32,
+            accent_saturation: 0.95,
             pulse: 0.10,
             sound_gain: 0.22,
             sound_transpose: -2,
@@ -230,10 +230,10 @@ pub fn context_base(c: Context) -> Attunement {
             context: c,
             energy: 0.10,
             warmth: 0.0,
-            saturation: 0.66,
+            saturation: 0.92,
             lightness: -0.04,
-            accent_shift: -174.0,
-            accent_saturation: 0.34,
+            accent_shift: -157.0,
+            accent_saturation: 0.90,
             pulse: 0.08,
             sound_gain: 0.40,
             sound_transpose: -1,
@@ -242,10 +242,10 @@ pub fn context_base(c: Context) -> Attunement {
             context: c,
             energy: 0.40,
             warmth: 0.0,
-            saturation: 0.75,
+            saturation: 1.05,
             lightness: 0.0,
-            accent_shift: -122.0,
-            accent_saturation: 0.36,
+            accent_shift: 48.0,
+            accent_saturation: 0.62,
             pulse: 0.30,
             sound_gain: 0.80,
         },
@@ -257,7 +257,7 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
     match m {
         .Auto => (),
         .Calm => {
-            a.saturation = a.saturation * 0.86
+            a.saturation = a.saturation * 0.92
             a.pulse = a.pulse * 0.55
             a.warmth = a.warmth - 0.08
             a.lightness = a.lightness + 0.005
@@ -266,7 +266,7 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.energy = a.energy - 0.05
         },
         .Focused => {
-            a.saturation = a.saturation * 0.94
+            a.saturation = a.saturation * 1.0
             a.pulse = a.pulse * 0.60
             a.warmth = a.warmth - 0.04
             a.accent_shift = a.accent_shift - 2.0
@@ -275,7 +275,7 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.energy = a.energy + 0.05
         },
         .Restless => {
-            a.saturation = a.saturation * 1.12
+            a.saturation = a.saturation * 1.15
             a.pulse = a.pulse * 1.45
             a.warmth = a.warmth + 0.14
             a.accent_shift = a.accent_shift + 6.0
@@ -284,7 +284,7 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.sound_transpose = a.sound_transpose + 2
         },
         .Low => {
-            a.saturation = a.saturation * 0.64
+            a.saturation = a.saturation * 0.78
             a.pulse = a.pulse * 0.62
             a.warmth = a.warmth - 0.18
             a.lightness = a.lightness - 0.05
@@ -293,7 +293,7 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.sound_transpose = a.sound_transpose - 4
         },
         .Lit => {
-            a.saturation = a.saturation * 1.18
+            a.saturation = a.saturation * 1.20
             a.pulse = a.pulse * 1.30
             a.warmth = a.warmth + 0.22
             a.lightness = a.lightness + 0.03
