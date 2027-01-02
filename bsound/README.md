@@ -76,7 +76,7 @@ notification variants `notify_chat`, `notify_cal`, `notify_sys`, `notify_media`.
 All are built with the Blood-sound (`sounds`) instruments and get slow pitch,
 pan and timing variation per event.
 
-`bsound ambience [DIR]` renders a seamless 24-second evolving low drone bed
+`bsound ambience [DIR]` renders a seamless 24-second evolving low dark-choir drone bed
 (`drone.wav`, with matching `gaming.wav` and `listen.wav` variants) from
 Blood-sound layers into `~/.local/share/ritual/ambience` (default).
 `~/.config/hypr/scripts/ritual-ambience.py` plays it quietly, following idle,
