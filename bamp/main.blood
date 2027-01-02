@@ -173,7 +173,7 @@ pub fn run_list(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if res.tracks.len() == 0 && res.errors.len() > 0 { 1 } else { 0 }
 }
 
-pub fn apply_effect(mut m: Native, u: Ui, e: Effect) needs { std.sys.Fs, AlsaShim } {
+pub fn apply_effect(mut m: Native, u: Ui, e: Effect) needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     match e {
         .None => (),
         .Load { index } => {
@@ -202,7 +202,7 @@ priv fn render_ui(mut rt: tui.Runtime<u8>, u: Ui, now_ns: u64) -> u64 {
     })
 }
 
-priv fn handle_mpv_events(mut native: Native, mut ui: Ui, mpv_events: [MpvEvent], mut mpv_warned: bool) -> bool needs { std.sys.Fs, AlsaShim } {
+priv fn handle_mpv_events(mut native: Native, mut ui: Ui, mpv_events: [MpvEvent], mut mpv_warned: bool) -> bool needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     let dirty: bool = mpv_events.len() > 0
     for i in 0..mpv_events.len() {
         let me: MpvEvent = mpv_events[i]
@@ -363,7 +363,7 @@ pub fn exec_words(words: Vec<str>) -> u8
         return 1
     }
     let caps: terminal.Caps = terminal.caps_from_env()
-    let pal: Palette = if caps.color == terminal.ColorDepth.Mono { palette_mono() } else { palette_dark() }
+    let pal: Palette = if caps.color == std.sys.ColorDepth.Mono { palette_mono() } else { palette_dark() }
     let p: Player = player_new(res.tracks, o.shuffle, o.repeat, o.volume)
     let ui: Ui = ui_new(move p, source_label(paths.view_of()), pal)
     if res.errors.len() > 0 {

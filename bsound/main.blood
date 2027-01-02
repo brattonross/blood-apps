@@ -1,28 +1,33 @@
-namespace bchime
+namespace bsound
 
 pub const VERSION_TRIPLE: str = "0.1.0"
-pub const VERSION: str = "bchime ${VERSION_TRIPLE}"
+pub const VERSION: str = "bsound ${VERSION_TRIPLE}"
 
-pub const HELP: str = "bchime ${VERSION_TRIPLE} — Ink & Ember desktop cues (pkg/audio/sfx)
+pub const HELP: str = "bsound ${VERSION_TRIPLE} — desktop sound cues and ambience (pkg/audio/sfx, blood-sound)
 
-usage: bchime play CUE [--gain F] [--device DEV] [--dry-run] [--force] [--no-mood]
-       bchime render CUE OUT.wav [--gain F] [--no-mood]
-       bchime list
-       bchime status
-       bchime daemon
-       bchime demo [--device DEV]
+usage: bsound play CUE [--gain F] [--device DEV] [--dry-run] [--force] [--no-mood]
+       bsound render CUE OUT.wav [--gain F] [--no-mood]
+       bsound ambience [DIR]
+       bsound list
+       bsound status
+       bsound daemon
+       bsound demo [--studio|--classic|--all] [--device DEV]
 
 options:
   --gain F      scale the cue gain (0..4)
-  --device DEV  ALSA device (default: $$BCHIME_DEVICE or 'default')
+  --device DEV  ALSA device (default: $$BSOUND_DEVICE or 'default')
   --dry-run     print the cue peak without playing
   --force       play even when sound is muted
   --no-mood     ignore ~/.config/theme/attunement.json
   -h, --help    show this help
   -v, --version show the version
 
-cues: ws1..ws5 open close flip brush tick whoosh notify notify_urgent done fail
-      success commit lock unlock screenshot startup gong
+cues: ws1..ws5 open close flip brush tick whoosh screenshot
+      notify notify_urgent done fail success commit lock unlock startup gong
+      focus_in focus_out horizon idle_in idle_out dusk dawn
+      suspend resume low_battery wifi_on wifi_off thermal plug unplug
+      blood_moon daybreak build_done
+      notify_chat notify_cal notify_sys notify_media
 aliases: verify=success proof=commit error=fail window_open=open window_close=close notification=notify
 "
 
@@ -53,11 +58,38 @@ fn read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+fn scene_quiet_cues() -> bool needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text("${home_dir()}/.cache/bscene/state") {
+        .Some(t) => t.contains("quiet_cues=1"),
+        .None => false,
+    }
+}
+
 fn mood_params() -> SoundParams needs { std.sys.Fs, std.sys.Env } {
     let path: str = "${home_dir()}/.config/theme/attunement.json"
     match read_opt_text(path) {
         .Some(text) => parse_sound_params(text),
         .None => SoundParams {},
+    }
+}
+
+fn ritual_muted() -> bool needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text("${home_dir()}/.config/ritual/mute-cues") {
+        .Some(t) => {
+            let v: str = t.trim()
+            v == "on" || v == "1" || v == "true"
+        },
+        .None => false,
+    }
+}
+
+fn ritual_gain() -> f64 needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text("${home_dir()}/.config/ritual/profile") {
+        .Some(t) => {
+            let v: str = t.trim()
+            if v == "calm" { 0.55 } else if v == "full-ritual" || v == "full" { 1.15 } else { 1.0 }
+        },
+        .None => 1.0,
     }
 }
 
@@ -104,14 +136,14 @@ fn play_buffer(buf: audio.Buffer, device: str) -> u8 needs { std.sys.Stdio, Alsa
     match play_pcm(device, pcm.view_of(), CUE_RATE) {
         .Ok(()) => 0u8,
         .Err(msg) => {
-            eprint("bchime: ${msg}")
+            eprint("bsound: ${msg}")
             1u8
         },
     }
 }
 
 fn write_event(cue: str) needs { std.sys.Fs, std.sys.Env } {
-    let dir: str = "${home_dir()}/.cache/bchime"
+    let dir: str = "${home_dir()}/.cache/bsound"
     let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
     let text: str = "${canonical(cue)}\n${std.perf.now_ns()}\n"
     let b: Vec<u8> = std.bytes.of_str(text)
@@ -131,17 +163,17 @@ fn cmd_play(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
         if a == "--gain" || a.starts_with("--gain=") {
             let val: str = if a == "--gain" {
                 i += 1u64
-                if i >= words.len() { eprint("bchime: --gain needs a number"); return 2u8 }
+                if i >= words.len() { eprint("bsound: --gain needs a number"); return 2u8 }
                 words[i].clone()
             } else { a[7..a.len()].clone() }
             match parse_f64_arg(val) {
                 .Some(v) => gain_cli = v,
-                .None => { eprint("bchime: --gain takes a number from 0 to 4"); return 2u8 },
+                .None => { eprint("bsound: --gain takes a number from 0 to 4"); return 2u8 },
             }
         } else if a == "--device" || a.starts_with("--device=") {
             if a == "--device" {
                 i += 1u64
-                if i >= words.len() { eprint("bchime: --device needs a name"); return 2u8 }
+                if i >= words.len() { eprint("bsound: --device needs a name"); return 2u8 }
                 device_arg = words[i].clone()
             } else {
                 device_arg = a[9..a.len()].clone()
@@ -153,27 +185,28 @@ fn cmd_play(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
         } else if a == "--no-mood" {
             use_mood = false
         } else if a.starts_with("-") && a.len() > 1u64 {
-            eprint("bchime: unknown option: ${a}")
+            eprint("bsound: unknown option: ${a}")
             return 2u8
         } else if cue.len() == 0u64 {
             cue = a.clone()
         } else {
-            eprint("bchime: too many arguments")
+            eprint("bsound: too many arguments")
             return 2u8
         }
         i += 1u64
     }
     if cue.len() == 0u64 {
-        eprint("bchime: usage: bchime play CUE [--gain F] [--device DEV]")
+        eprint("bsound: usage: bsound play CUE [--gain F] [--device DEV]")
         return 2u8
     }
     if !is_cue(cue) {
-        eprint("bchime: unknown cue '${cue}' (try 'bchime list')")
+        eprint("bsound: unknown cue '${cue}' (try 'bsound list')")
         return 2u8
     }
     let params: SoundParams = if use_mood { mood_params() } else { SoundParams {} }
-    if params.muted && !force { return 0u8 }
-    let gain: f64 = params.gain * gain_cli
+    params.variant = ((std.perf.now_ns() / 1_000_000u64) & 7u64).to_u32()
+    if (params.muted || ritual_muted()) && !force { return 0u8 }
+    let gain: f64 = params.gain * gain_cli * ritual_gain()
     if !std.f64.is_finite(gain) || gain <= 0.0001 { return 0u8 }
     let buf: audio.Buffer = render_cue(cue, params)
     let scaled: audio.Buffer = apply_gain(move buf, gain)
@@ -182,7 +215,7 @@ fn cmd_play(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
         let ok: bool = write_stdout("cue=${cue} peak=${pk} gain=${gain}\n") == 0u8
         return if ok { 0u8 } else { 1u8 }
     }
-    let device: str = if device_arg.len() > 0u64 { device_arg } else { std.sys.Env.var("BCHIME_DEVICE") ?? "default" }
+    let device: str = if device_arg.len() > 0u64 { device_arg } else { std.sys.Env.var("BSOUND_DEVICE") ?? "default" }
     write_event(cue)
     play_buffer(scaled, device)
 }
@@ -198,48 +231,48 @@ fn cmd_render(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
         if a == "--gain" || a.starts_with("--gain=") {
             let val: str = if a == "--gain" {
                 i += 1u64
-                if i >= words.len() { eprint("bchime: --gain needs a number"); return 2u8 }
+                if i >= words.len() { eprint("bsound: --gain needs a number"); return 2u8 }
                 words[i].clone()
             } else { a[7..a.len()].clone() }
             match parse_f64_arg(val) {
                 .Some(v) => gain_cli = v,
-                .None => { eprint("bchime: --gain takes a number from 0 to 4"); return 2u8 },
+                .None => { eprint("bsound: --gain takes a number from 0 to 4"); return 2u8 },
             }
         } else if a == "--no-mood" {
             use_mood = false
         } else if a.starts_with("-") && a.len() > 1u64 {
-            eprint("bchime: unknown option: ${a}")
+            eprint("bsound: unknown option: ${a}")
             return 2u8
         } else if cue.len() == 0u64 {
             cue = a.clone()
         } else if out_path.len() == 0u64 {
             out_path = a.clone()
         } else {
-            eprint("bchime: too many arguments")
+            eprint("bsound: too many arguments")
             return 2u8
         }
         i += 1u64
     }
     if cue.len() == 0u64 || out_path.len() == 0u64 {
-        eprint("bchime: usage: bchime render CUE OUT.wav")
+        eprint("bsound: usage: bsound render CUE OUT.wav")
         return 2u8
     }
     if !is_cue(cue) {
-        eprint("bchime: unknown cue '${cue}'")
+        eprint("bsound: unknown cue '${cue}'")
         return 2u8
     }
     let params: SoundParams = if use_mood { mood_params() } else { SoundParams {} }
     let gain: f64 = if std.f64.is_finite(params.gain * gain_cli) { params.gain * gain_cli } else { 1.0 }
     let buf: audio.Buffer = render_cue(cue, params)
     let scaled: audio.Buffer = apply_gain(move buf, gain)
-    let wav: Vec<u8> = try { audio.encode_wav_i16(scaled)? } catch { audio.Error { .. } => { eprint("bchime: wav encode failed"); return 1u8 } }
+    let wav: Vec<u8> = try { audio.encode_wav_i16(scaled)? } catch { audio.Error { .. } => { eprint("bsound: wav encode failed"); return 1u8 } }
     try {
         std.sys.Fs.write(out_path, wav)?
         let ok: bool = write_stdout("wrote ${out_path}\n") == 0u8
         if ok { 0u8 } else { 1u8 }
     } catch {
         std.sys.IoError { .. } => {
-            eprint("bchime: cannot write ${out_path}")
+            eprint("bsound: cannot write ${out_path}")
             1u8
         },
     }
@@ -254,6 +287,23 @@ fn cmd_list() -> u8 needs { std.sys.Stdio } {
     if ok { 0u8 } else { 1u8 }
 }
 
+fn cmd_ambience(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let dir: str = if words.len() > 0u64 && words[0].len() > 0u64 { words[0].clone() } else { "${home_dir()}/.local/share/ritual/ambience" }
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    let tracks: [str; 3] = ["drone", "gaming", "listen"]
+    for t in tracks {
+        let wav: Vec<u8> = render_ambience_wav(t)
+        let path: str = "${dir}/${t}.wav"
+        let ok: bool = try { std.sys.Fs.write(path, wav)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok {
+            eprint("bsound: cannot write ${path}")
+            return 1u8
+        }
+        let _ = write_stdout("ambience ${path}\n")
+    }
+    0u8
+}
+
 fn cmd_status() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let params: SoundParams = mood_params()
     let line: str = "muted=${params.muted} gain=${params.gain} transpose=${params.transpose}\n"
@@ -262,47 +312,74 @@ fn cmd_status() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
 
 fn cmd_demo(words: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, AlsaShim } {
     let device: str = ""
+    let mode: str = "studio"
     let i: u64 = 0u64
     while i < words.len() {
         let a: str = words[i]
         if a == "--device" || a.starts_with("--device=") {
             if a == "--device" {
                 i += 1u64
-                if i >= words.len() { eprint("bchime: --device needs a name"); return 2u8 }
+                if i >= words.len() { eprint("bsound: --device needs a name"); return 2u8 }
                 device = words[i].clone()
             } else { device = a[9..a.len()].clone() }
+        } else if a == "--studio" {
+            mode = "studio"
+        } else if a == "--classic" {
+            mode = "classic"
+        } else if a == "--all" {
+            mode = "all"
         } else {
-            eprint("bchime: usage: bchime demo [--device DEV]")
+            eprint("bsound: usage: bsound demo [--studio|--classic|--all] [--device DEV]")
             return 2u8
         }
         i += 1u64
     }
-    let dev: str = if device.len() > 0u64 { device } else { std.sys.Env.var("BCHIME_DEVICE") ?? "default" }
+    let dev: str = if device.len() > 0u64 { device } else { std.sys.Env.var("BSOUND_DEVICE") ?? "default" }
     let names: Vec<str> = Vec.new()
-    names.push("ws1")
-    names.push("ws2")
-    names.push("ws3")
-    names.push("ws4")
-    names.push("ws5")
-    names.push("open")
-    names.push("flip")
-    names.push("close")
-    names.push("tick")
-    names.push("notify")
-    names.push("success")
-    names.push("commit")
-    names.push("fail")
-    names.push("lock")
-    names.push("unlock")
-    names.push("screenshot")
-    names.push("brush")
+    if mode == "studio" || mode == "all" {
+        names.push("focus_in")
+        names.push("horizon")
+        names.push("idle_in")
+        names.push("notify")
+        names.push("notify_urgent")
+        names.push("done")
+        names.push("fail")
+        names.push("success")
+        names.push("commit")
+        names.push("lock")
+        names.push("unlock")
+        names.push("idle_out")
+        names.push("focus_out")
+        names.push("dawn")
+        names.push("dusk")
+        names.push("startup")
+        names.push("gong")
+    }
+    if mode == "classic" || mode == "all" {
+        names.push("ws1")
+        names.push("ws2")
+        names.push("ws3")
+        names.push("ws4")
+        names.push("ws5")
+        names.push("open")
+        names.push("flip")
+        names.push("close")
+        names.push("tick")
+        names.push("whoosh")
+        names.push("screenshot")
+        names.push("brush")
+    }
     let ok: bool = true
     for name in names {
         let buf: audio.Buffer = render_cue(name, SoundParams {})
-        let scaled: audio.Buffer = apply_gain(move buf, 0.9)
+        let scaled: audio.Buffer = apply_gain(move buf, if is_studio_cue(name) { 1.6 } else { 0.9 })
         let rc: u8 = play_buffer(scaled, dev)
         if rc != 0u8 { ok = false }
-        std.sys.Clock.sleep(std.time.nanos(450_000_000u64))
+        let wait_ms: f64 = if is_studio_cue(name) { 2600.0 } else { 620.0 }
+        for ci in cue_infos() {
+            if ci.name == name { wait_ms = ci.ms + 180.0 }
+        }
+        std.sys.Clock.sleep(std.time.nanos((wait_ms * 1_000_000.0).to_u64()))
     }
     if ok { 0u8 } else { 1u8 }
 }
@@ -331,10 +408,10 @@ fn connect_retry(path: str, tries: u64) -> Option<std.os.Fd> needs { std.sys.Clo
     .None
 }
 
-fn cmd_daemon() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc } {
+fn cmd_daemon() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc } {
     let sig: str = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
     if sig.len() == 0u64 {
-        eprint("bchime: HYPRLAND_INSTANCE_SIGNATURE is not set")
+        eprint("bsound: HYPRLAND_INSTANCE_SIGNATURE is not set")
         return 1u8
     }
     let sock_path: str = "${runtime_dir()}/hypr/${sig}/.socket2.sock"
@@ -342,12 +419,12 @@ fn cmd_daemon() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys
     let sock: std.os.Fd = match fd_opt {
         .Some(fd) => move fd,
         .None => {
-            eprint("bchime: cannot connect to ${sock_path}")
+            eprint("bsound: cannot connect to ${sock_path}")
             return 1u8
         },
     }
     defer std.os.close_quiet(move sock)
-    let self_bin: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "bchime" }
+    let self_bin: str = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "bsound" }
     let st: DaemonState = DaemonState {}
     let pending: str = ""
     let buf: [u8; 4096] = [0u8; 4096]
@@ -373,6 +450,8 @@ fn cmd_daemon() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys
                     let now: u64 = std.perf.now_ns()
                     match should_play(mut st, req, now) {
                         .Some(cue) => {
+                            let quiet: bool = scene_quiet_cues()
+                            if quiet && cue != "notify_urgent" { continue }
                             record_play(mut st, req, now)
                             spawn_cue(self_bin, cue)
                         },
@@ -396,11 +475,12 @@ fn run(words: Vec<str>) -> u8 needs {
     let rest: Vec<str> = tail_str(words)
     if cmd == "play" { return cmd_play(rest.view_of()) }
     if cmd == "render" { return cmd_render(rest.view_of()) }
+    if cmd == "ambience" { return cmd_ambience(rest.view_of()) }
     if cmd == "list" { return cmd_list() }
     if cmd == "status" { return cmd_status() }
     if cmd == "daemon" { return cmd_daemon() }
     if cmd == "demo" { return cmd_demo(rest.view_of()) }
-    eprint("bchime: unknown command '${cmd}' (try 'bchime --help')")
+    eprint("bsound: unknown command '${cmd}' (try 'bsound --help')")
     2u8
 }
 

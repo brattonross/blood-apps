@@ -2,8 +2,22 @@ namespace battune
 
 priv const VW: f64 = 1720.0
 priv const VH: f64 = 720.0
-priv const GRID_COLS: u64 = 112u64
-priv const GRID_ROWS: u64 = 46u64
+
+pub struct DreamLook {
+    pub name: str = "theme"
+    pub deep: str = "#120d0e"
+    pub mid: str = "#191012"
+    pub light: str = "#f2e4e0"
+    pub sun: str = "#ea5b6f"
+    pub horizon: str = "#f08a92"
+    pub hor_y: f64 = 0.42
+    pub sun_x: f64 = 0.64
+    pub sun_y: f64 = 0.32
+    pub bokeh: f64 = 0.55
+    pub vein: bool = false
+    pub sun_str: f64 = 0.45
+    pub under: f64 = 0.15
+}
 
 fn wfnum(v: f64) -> str {
     let r: f64 = std.f64.round(v * 1000.0) / 1000.0
@@ -14,153 +28,302 @@ fn iround(v: f64) -> u64 {
     if !std.f64.is_finite(v) || v <= 0.0 { 0u64 } else { std.f64.round(v).to_u64() }
 }
 
-fn field_at(n: noise.Noise, x: f64, y: f64, ox: f64, oy: f64) -> f32 {
-    let spec: noise.Fractal = noise.Fractal {
-        basis: noise.Basis.Perlin,
-        kind: noise.Sum.Fbm,
-        octaves: 4u32,
-        lacunarity: 2.0,
-        gain: 0.5,
+fn lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn contains_ci(hay: str, needle: str) -> bool {
+    let nl: u64 = needle.len()
+    if nl == 0u64 { return true }
+    if nl > hay.len() { return false }
+    let lim: u64 = hay.len() - nl
+    let i: u64 = 0u64
+    while i <= lim {
+        let j: u64 = 0u64
+        while j < nl && lower_byte(hay.byte(i + j)) == lower_byte(needle.byte(j)) { j += 1u64 }
+        if j == nl { return true }
+        i += 1u64
     }
-    let sx: f32 = (x * 0.0062 + ox).to_f32()
-    let sy: f32 = (y * 0.0112 + oy).to_f32()
-    n.fractal2(sx, sy, spec).value
+    false
 }
 
-fn push_segment(mut d: str, ax: f64, ay: f64, bx: f64, by: f64) {
-    let x0: u64 = iround(ax)
-    let y0: u64 = iround(ay)
-    let x1: u64 = iround(bx)
-    let y1: u64 = iround(by)
-    d.push("M${x0} ${y0}L${x1} ${y1}")
+fn hexval(c: u8) -> u64 {
+    if c >= 48u8 && c <= 57u8 { (c - 48u8).to_u64() }
+    else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_u64() }
+    else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_u64() }
+    else { 0u64 }
 }
 
-fn contour_path(vals: [f32], thr: f32, cols: u64, rows: u64, cw: f64, ch: f64) -> str {
-    let d: str = ""
-    for gy in 0..rows {
-        let y0: f64 = gy.to_f64() * ch
-        let y1: f64 = (gy + 1u64).to_f64() * ch
-        for gx in 0..cols {
-            let x0: f64 = gx.to_f64() * cw
-            let x1: f64 = (gx + 1u64).to_f64() * cw
-            let i0: u64 = gy * (cols + 1u64) + gx
-            let i1: u64 = i0 + 1u64
-            let i2: u64 = i0 + cols + 1u64
-            let i3: u64 = i2 + 1u64
-            let v00: f32 = vals[i0]
-            let v10: f32 = vals[i1]
-            let v11: f32 = vals[i3]
-            let v01: f32 = vals[i2]
-            let px: [f64; 4] = [0.0; 4]
-            let py: [f64; 4] = [0.0; 4]
-            let count: u64 = 0u64
-            if (v00 > thr) != (v10 > thr) {
-                let u: f64 = (thr - v00).to_f64() / (v10 - v00).to_f64()
-                px[count] = x0 + (x1 - x0) * u
-                py[count] = y0
-                count += 1u64
-            }
-            if (v10 > thr) != (v11 > thr) {
-                let u: f64 = (thr - v10).to_f64() / (v11 - v10).to_f64()
-                px[count] = x1
-                py[count] = y0 + (y1 - y0) * u
-                count += 1u64
-            }
-            if (v01 > thr) != (v11 > thr) {
-                let u: f64 = (thr - v11).to_f64() / (v01 - v11).to_f64()
-                px[count] = x1 + (x0 - x1) * u
-                py[count] = y1
-                count += 1u64
-            }
-            if (v00 > thr) != (v01 > thr) {
-                let u: f64 = (thr - v00).to_f64() / (v01 - v00).to_f64()
-                px[count] = x0
-                py[count] = y0 + (y1 - y0) * u
-                count += 1u64
-            }
-            if count >= 2u64 {
-                push_segment(mut d, px[0], py[0], px[1], py[1])
-            }
-            if count == 4u64 {
-                push_segment(mut d, px[2], py[2], px[3], py[3])
-            }
-        }
+fn hex2(s: str, at: u64) -> u64 {
+    hexval(s.byte(at)) * 16u64 + hexval(s.byte(at + 1u64))
+}
+
+fn nib(n: u64) -> str {
+    let d: str = "0123456789abcdef"
+    let i: u64 = n & 15u64
+    d[i..i + 1u64].clone()
+}
+
+pub fn mix_hex(a: str, b: str, t: f64) -> str {
+    let w: f64 = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let ar: f64 = hex2(a, 1u64).to_f64()
+    let ag: f64 = hex2(a, 3u64).to_f64()
+    let ab: f64 = hex2(a, 5u64).to_f64()
+    let br: f64 = hex2(b, 1u64).to_f64()
+    let bg: f64 = hex2(b, 3u64).to_f64()
+    let bb: f64 = hex2(b, 5u64).to_f64()
+    let r: u64 = (ar * (1.0 - w) + br * w + 0.5).to_u64()
+    let g: u64 = (ag * (1.0 - w) + bg * w + 0.5).to_u64()
+    let bl: u64 = (ab * (1.0 - w) + bb * w + 0.5).to_u64()
+    "#${nib(r >> 4u64)}${nib(r)}${nib(g >> 4u64)}${nib(g)}${nib(bl >> 4u64)}${nib(bl)}"
+}
+
+fn frac01(seed: u64, salt: u64) -> f64 {
+    let s: u64 = seed % 1009u64
+    let x: u64 = (s * 613u64 + salt * 389u64 + 17u64) % 1009u64
+    let y: u64 = (x * x + x * 173u64 + salt * 67u64) % 1009u64
+    let z: u64 = (y * 31u64 + x * 7u64) % 1009u64
+    z.to_f64() / 1009.0
+}
+
+pub fn album_look_id(album: str) -> i32 {
+    if contains_ci(album, "tryptophan") { 1i32 }
+    else if contains_ci(album, "space oyster") { 2i32 }
+    else if contains_ci(album, "harmonic dharma") { 2i32 }
+    else if contains_ci(album, "snow day") { 3i32 }
+    else if contains_ci(album, "sky gods") { 4i32 }
+    else if contains_ci(album, "pond skimmer") { 5i32 }
+    else if contains_ci(album, "dawn shifter") { 6i32 }
+    else if contains_ci(album, "beautiful day") { 7i32 }
+    else { 0i32 }
+}
+
+pub fn look_by_id(id: i32) -> DreamLook {
+    let l: DreamLook = DreamLook {}
+    if id == 1i32 {
+        l.name = "tryptophan"
+        l.deep = "#34223c"
+        l.mid = "#8a5f80"
+        l.light = "#f0cabf"
+        l.sun = "#ffd9b8"
+        l.horizon = "#e7a3a8"
+        l.hor_y = 0.36
+        l.sun_x = 0.42
+        l.sun_y = 0.40
+        l.bokeh = 0.85
+        l.sun_str = 0.45
+        l.under = 0.35
+    } else if id == 2i32 {
+        l.name = "space-oyster"
+        l.deep = "#4d5876"
+        l.mid = "#9799b8"
+        l.light = "#e9f2f7"
+        l.sun = "#f7f1f8"
+        l.horizon = "#cfbcd9"
+        l.hor_y = 0.50
+        l.sun_x = 0.34
+        l.sun_y = 0.62
+        l.bokeh = 1.0
+        l.sun_str = 0.55
+        l.under = 0.20
+    } else if id == 3i32 {
+        l.name = "snow-day"
+        l.deep = "#59666f"
+        l.mid = "#9eb0bb"
+        l.light = "#f2f6f7"
+        l.sun = "#fdfefd"
+        l.horizon = "#dfe9ed"
+        l.hor_y = 0.30
+        l.sun_x = 0.66
+        l.sun_y = 0.72
+        l.bokeh = 0.70
+        l.sun_str = 0.50
+        l.under = 0.15
+    } else if id == 4i32 {
+        l.name = "sky-gods"
+        l.deep = "#3f1509"
+        l.mid = "#b45228"
+        l.light = "#ffe6a6"
+        l.sun = "#ffe27a"
+        l.horizon = "#e2702c"
+        l.hor_y = 0.42
+        l.sun_x = 0.30
+        l.sun_y = 0.52
+        l.bokeh = 0.55
+        l.vein = true
+        l.sun_str = 0.65
+        l.under = 0.20
+    } else if id == 5i32 {
+        l.name = "pond-skimmer"
+        l.deep = "#2c3b3d"
+        l.mid = "#557c84"
+        l.light = "#d9e6e4"
+        l.sun = "#f4faf8"
+        l.horizon = "#7fa39f"
+        l.hor_y = 0.16
+        l.sun_x = 0.26
+        l.sun_y = 0.72
+        l.bokeh = 1.0
+        l.sun_str = 0.50
+        l.under = 0.10
+    } else if id == 6i32 {
+        l.name = "dawn-shifter"
+        l.deep = "#080714"
+        l.mid = "#2a0e1c"
+        l.light = "#e58161"
+        l.sun = "#e65f39"
+        l.horizon = "#c23a2c"
+        l.hor_y = 0.52
+        l.sun_x = 0.50
+        l.sun_y = 0.46
+        l.bokeh = 0.45
+        l.sun_str = 0.35
+        l.under = 0.80
+    } else if id == 7i32 {
+        l.name = "beautiful-day"
+        l.deep = "#22325e"
+        l.mid = "#7fb9be"
+        l.light = "#fdf4dc"
+        l.sun = "#ffe89a"
+        l.horizon = "#f39a78"
+        l.hor_y = 0.14
+        l.sun_x = 0.50
+        l.sun_y = 0.18
+        l.bokeh = 0.50
+        l.sun_str = 1.0
+        l.under = 0.50
     }
-    d
+    l
 }
 
-fn ring_svg(a: Attunement, pal: PaletteColors, cx: f64, cy: f64) -> str {
+pub fn dream_look(a: Attunement, pal: PaletteColors) -> DreamLook {
+    if !a.enabled {
+        let l: DreamLook = DreamLook {}
+        l.name = "theme"
+        l.deep = pal.bg_dim.clone()
+        l.mid = pal.surface.clone()
+        l.light = pal.accent_text.clone()
+        l.sun = pal.accent.clone()
+        l.horizon = pal.accent_text.clone()
+        return l
+    }
+    let is_dp: bool = contains_ci(a.media_artist, "dreampeace") || contains_ci(a.media_artist, "dream peace")
+    if is_dp {
+        let id: i32 = album_look_id(a.media_album)
+        if id > 0i32 { return look_by_id(id) }
+        return look_by_id(1i32)
+    }
+    if a.mood is .Low { return look_by_id(1i32) }
+    if a.mood is .Calm { return look_by_id(2i32) }
+    if a.context is .Night || a.context is .Idle { return look_by_id(6i32) }
+    if a.context is .DeepWork { return look_by_id(3i32) }
+    if a.context is .Build { return look_by_id(4i32) }
+    if a.context is .Listening { return look_by_id(1i32) }
+    if a.context is .Gaming { return look_by_id(7i32) }
+    if a.mood is .Lit { return look_by_id(7i32) }
+    look_by_id(5i32)
+}
+
+fn bokeh_fill(i: u64, sun: str, light: str) -> str {
+    if i % 3u64 == 0u64 { sun.clone() } else { light.clone() }
+}
+
+fn bokeh_svg(a: Attunement, look: DreamLook) -> str {
     let out: str = ""
-    let gap: f64 = 30.0 - a.pulse * 7.0
-    let max_r: f64 = 1500.0
-    let ring_count: u64 = (max_r / gap).to_u64()
-    let accent_idx: u64 = 3u64 + (a.seed % 7u64)
-    let base_op: f64 = 0.30 + a.pulse * 0.28
-    let i: u64 = 1u64
-    while i <= ring_count {
-        let r: f64 = gap * i.to_f64()
-        if i == accent_idx {
-            out.push("<circle cx=\"${iround(cx)}\" cy=\"${iround(cy)}\" r=\"${iround(r)}\" fill=\"none\" stroke=\"${pal.accent_text}\" stroke-width=\"3\" stroke-opacity=\"${wfnum(0.72)}\"/>")
-        } else {
-            out.push("<circle cx=\"${iround(cx)}\" cy=\"${iround(cy)}\" r=\"${iround(r)}\" fill=\"none\" stroke=\"${pal.border}\" stroke-width=\"2\" stroke-opacity=\"${wfnum(base_op)}\"/>")
+    let i: u64 = 0u64
+    while i < 12u64 {
+        let show: f64 = frac01(a.seed, 10u64 + i * 3u64)
+        if show <= 0.12 + 0.88 * look.bokeh {
+            let fx: f64 = frac01(a.seed, 11u64 + i * 3u64)
+            let fy: f64 = frac01(a.seed, 12u64 + i * 3u64)
+            let fr: f64 = frac01(a.seed, 70u64 + i)
+            let cx: f64 = VW * (0.08 + 0.84 * fx)
+            let cy: f64 = VH * (0.10 + 0.80 * fy)
+            let r: f64 = VH * (0.032 + 0.085 * fr * fr)
+            let op: f64 = 0.055 + 0.070 * fy
+            if i % 5u64 == 4u64 {
+                let px: [f64; 6] = [1.0, 0.5, -0.5, -1.0, -0.5, 0.5]
+                let py: [f64; 6] = [0.0, 0.866, 0.866, 0.0, -0.866, -0.866]
+                let pts: str = ""
+                let k: u64 = 0u64
+                while k < 6u64 {
+                    pts.push("${iround(cx + px[k] * r)},${iround(cy + py[k] * r)} ")
+                    k += 1u64
+                }
+                let fillc: str = bokeh_fill(i, look.sun, look.light)
+                out.push("<polygon points=\"${pts}\" fill=\"${fillc}\" opacity=\"${wfnum(op)}\" filter=\"url(#soft)\"/>\n")
+            } else {
+                let fillc: str = bokeh_fill(i, look.sun, look.light)
+                out.push("<circle cx=\"${iround(cx)}\" cy=\"${iround(cy)}\" r=\"${iround(r)}\" fill=\"${fillc}\" opacity=\"${wfnum(op)}\" filter=\"url(#soft)\"/>\n")
+            }
         }
         i += 1u64
     }
     out
 }
 
-pub fn build_svg(a: Attunement, pal: PaletteColors) -> str {
-    let n: noise.Noise = noise.Noise { seed: a.seed.to_u32() }
-    let ox: f64 = ((a.seed % 997u64).to_f64() / 997.0) * 34.0
-    let oy: f64 = ((a.seed % 577u64).to_f64() / 577.0) * 26.0
-    let cols: u64 = GRID_COLS
-    let rows: u64 = GRID_ROWS
-    let cw: f64 = VW / cols.to_f64()
-    let ch: f64 = VH / rows.to_f64()
-    let vals: Vec<f32> = Vec.with_capacity((cols + 1u64) * (rows + 1u64))
-    for gy in 0..=rows {
-        for gx in 0..=cols {
-            vals.push(field_at(n, gx.to_f64() * cw, gy.to_f64() * ch, ox, oy))
-        }
+fn vein_svg(look: DreamLook) -> str {
+    if !look.vein { return "" }
+    let out: str = ""
+    let col: str = mix_hex(look.light, "#ffffff", 0.5)
+    let k: u64 = 0u64
+    while k < 3u64 {
+        let x0: f64 = VW * (0.26 + 0.17 * k.to_f64())
+        let wob: f64 = 120.0 + 30.0 * k.to_f64()
+        let x1: f64 = x0 + wob
+        let x2: f64 = x0 - wob * 0.8
+        let x3: f64 = x0 + 40.0
+        let d: str = "M ${iround(x0)} 0 C ${iround(x1)} 170, ${iround(x2)} 320, ${iround(x3)} 720"
+        out.push("<path d=\"${d}\" fill=\"none\" stroke=\"${col}\" stroke-width=\"3\" stroke-opacity=\"${wfnum(0.16)}\" stroke-linecap=\"round\" filter=\"url(#vein)\"/>\n")
+        k += 1u64
     }
-    let nlevels: u64 = 6u64 + (std.f64.round(a.energy * 5.0)).to_u64()
-    let cx: f64 = VW * 0.22
-    let cy: f64 = VH * 0.58
-    let glow_op: f64 = 0.10 + a.pulse * 0.22
-    let glow_rx: u64 = 520u64 + (a.energy * 260.0).to_u64()
-    let glow_ry: u64 = 340u64 + (a.energy * 180.0).to_u64()
-    let logo_h: f64 = 112.0 + a.energy * 26.0
-    let logo_s: f64 = logo_h / 450.54
-    let logo_op: f64 = 0.18 + a.pulse * 0.14
-    let ring_op: f64 = 0.35 + a.energy * 0.20
-    let grain_op: f64 = 0.045 + a.saturation * 0.012
+    out
+}
+
+pub fn build_svg(a: Attunement, pal: PaletteColors) -> str {
+    let look: DreamLook = dream_look(a, pal)
+    let lowc: str = mix_hex(mix_hex(look.deep, look.mid, 0.30), look.horizon, look.under * 0.55)
+    let horc: str = mix_hex(look.mid, look.light, 0.32)
+    let topc: str = mix_hex(look.deep, look.mid, 0.12)
+    let washc: str = mix_hex(look.mid, look.light, 0.45)
+    let sun_x: f64 = look.sun_x * VW
+    let sun_y: f64 = (1.0 - look.sun_y) * VH
+    let hy_px: f64 = VH * (1.0 - look.hor_y)
+    let horizon_off: f64 = 1.0 - look.hor_y
+    let sun_amt: f64 = 0.5 + look.sun_str
+    let grain_op: f64 = 0.058 + a.saturation * 0.012
     let svg: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"3440\" height=\"1440\" viewBox=\"0 0 1720 720\">\n"
     svg.push("<defs>\n")
-    svg.push("<linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"0.6\" y2=\"1\"><stop offset=\"0\" stop-color=\"${pal.bg}\"/><stop offset=\"0.55\" stop-color=\"${pal.surface}\"/><stop offset=\"1\" stop-color=\"${pal.bg_dim}\"/></linearGradient>\n")
-    svg.push("<radialGradient id=\"glow\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"${pal.accent}\" stop-opacity=\"${wfnum(glow_op)}\"/><stop offset=\"0.55\" stop-color=\"${pal.accent}\" stop-opacity=\"${wfnum(glow_op * 0.35)}\"/><stop offset=\"1\" stop-color=\"${pal.accent}\" stop-opacity=\"0\"/></radialGradient>\n")
-    svg.push("<radialGradient id=\"corner\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"${pal.accent_text}\" stop-opacity=\"${wfnum(ring_op * 0.55)}\"/><stop offset=\"1\" stop-color=\"${pal.accent_text}\" stop-opacity=\"0\"/></radialGradient>\n")
-    svg.push("<filter id=\"grain\" x=\"0%\" y=\"0%\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.85\" numOctaves=\"2\" seed=\"${a.seed % 100u64}\" stitchTiles=\"stitch\" result=\"n\"/><feColorMatrix in=\"n\" type=\"saturate\" values=\"0\"/></filter>\n")
+    svg.push("<linearGradient id=\"sky\" x1=\"0\" y1=\"1\" x2=\"0\" y2=\"0\"><stop offset=\"0\" stop-color=\"${lowc}\"/><stop offset=\"${wfnum(horizon_off)}\" stop-color=\"${horc}\"/><stop offset=\"1\" stop-color=\"${topc}\"/></linearGradient>\n")
+    svg.push("<radialGradient id=\"sunhalo\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"${look.sun}\" stop-opacity=\"${wfnum(0.32 * sun_amt)}\"/><stop offset=\"0.40\" stop-color=\"${look.sun}\" stop-opacity=\"${wfnum(0.14 * sun_amt)}\"/><stop offset=\"1\" stop-color=\"${look.sun}\" stop-opacity=\"0\"/></radialGradient>\n")
+    svg.push("<radialGradient id=\"suncore\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"${look.light}\" stop-opacity=\"${wfnum(0.80 * look.sun_str)}\"/><stop offset=\"0.45\" stop-color=\"${look.sun}\" stop-opacity=\"${wfnum(0.42 * look.sun_str)}\"/><stop offset=\"1\" stop-color=\"${look.sun}\" stop-opacity=\"0\"/></radialGradient>\n")
+    svg.push("<radialGradient id=\"vig\" cx=\"50%\" cy=\"50%\" r=\"72%\"><stop offset=\"0\" stop-color=\"#000000\" stop-opacity=\"0\"/><stop offset=\"0.62\" stop-color=\"#000000\" stop-opacity=\"0\"/><stop offset=\"1\" stop-color=\"#000000\" stop-opacity=\"0.26\"/></radialGradient>\n")
+    svg.push("<filter id=\"soft\" x=\"-30%\" y=\"-30%\" width=\"160%\" height=\"160%\"><feGaussianBlur stdDeviation=\"18\"/></filter>\n")
+    svg.push("<filter id=\"wash\" x=\"-40%\" y=\"-40%\" width=\"180%\" height=\"180%\"><feGaussianBlur stdDeviation=\"70\"/></filter>\n")
+    svg.push("<filter id=\"haze\" x=\"-20%\" y=\"-60%\" width=\"140%\" height=\"220%\"><feGaussianBlur stdDeviation=\"32\"/></filter>\n")
+    svg.push("<filter id=\"streak\" x=\"-20%\" y=\"-200%\" width=\"140%\" height=\"500%\"><feGaussianBlur stdDeviation=\"13\"/></filter>\n")
+    svg.push("<filter id=\"vein\" x=\"-10%\" y=\"-5%\" width=\"120%\" height=\"110%\"><feGaussianBlur stdDeviation=\"2\"/></filter>\n")
+    svg.push("<filter id=\"grain\" x=\"0%\" y=\"0%\" width=\"100%\" height=\"100%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.72\" numOctaves=\"2\" seed=\"${a.seed % 100u64}\" stitchTiles=\"stitch\" result=\"n\"/><feColorMatrix in=\"n\" type=\"saturate\" values=\"0\"/></filter>\n")
     svg.push("</defs>\n")
-    svg.push("<rect width=\"1720\" height=\"720\" fill=\"url(#bg)\"/>\n")
-    svg.push("<ellipse cx=\"${iround(cx + 180.0)}\" cy=\"${iround(cy)}\" rx=\"${glow_rx}\" ry=\"${glow_ry}\" fill=\"url(#glow)\"/>\n")
-    svg.push("<ellipse cx=\"${iround(VW * 0.82)}\" cy=\"${iround(VH * 0.22)}\" rx=\"560\" ry=\"420\" fill=\"url(#corner)\"/>\n")
-    let li: u64 = 0u64
-    while li < nlevels {
-        let t: f64 = -0.44 + (li.to_f64() + 0.5) * (0.88 / nlevels.to_f64())
-        let d: str = contour_path(vals.view_of(), t.to_f32(), cols, rows, cw, ch)
-        if d.len() > 0u64 {
-            let accent_line: bool = (li % 2u64) == 0u64
-            if accent_line {
-                svg.push("<path d=\"${d}\" fill=\"none\" stroke=\"${pal.accent_text}\" stroke-opacity=\"${wfnum(0.16 + a.pulse * 0.20)}\" stroke-width=\"2\" stroke-linecap=\"round\"/>\n")
-            } else {
-                svg.push("<path d=\"${d}\" fill=\"none\" stroke=\"${pal.accent}\" stroke-opacity=\"${wfnum(0.14 + a.energy * 0.12)}\" stroke-width=\"2\" stroke-linecap=\"round\"/>\n")
-            }
-        }
-        li += 1u64
+    svg.push("<rect width=\"1720\" height=\"720\" fill=\"url(#sky)\"/>\n")
+    let wi: u64 = 0u64
+    while wi < 3u64 {
+        let wx: f64 = VW * (0.15 + 0.70 * frac01(a.seed, 40u64 + wi))
+        let wy: f64 = VH * (0.20 + 0.60 * frac01(a.seed, 50u64 + wi))
+        let wrx: f64 = 420.0 + 220.0 * frac01(a.seed, 60u64 + wi)
+        let wry: f64 = 220.0 + 140.0 * frac01(a.seed, 66u64 + wi)
+        let wop: f64 = 0.07 + 0.06 * frac01(a.seed, 80u64 + wi)
+        svg.push("<ellipse cx=\"${iround(wx)}\" cy=\"${iround(wy)}\" rx=\"${iround(wrx)}\" ry=\"${iround(wry)}\" fill=\"${washc}\" opacity=\"${wfnum(wop)}\" filter=\"url(#wash)\"/>\n")
+        wi += 1u64
     }
-    svg.push(ring_svg(a, pal, cx, cy))
-    svg.push("\n")
-    svg.push("<g transform=\"translate(${iround(cx)} ${iround(cy)}) scale(${wfnum(logo_s)}) translate(-512 -522.75)\"><path d=\"M 494.75 307.36 A 20 20 0 0 1 529.25 307.36 L 648.24 510 A 158 158 0 1 1 375.76 510 Z\" fill=\"${pal.accent}\" fill-opacity=\"${wfnum(logo_op)}\"/></g>\n")
+    svg.push("<ellipse cx=\"${iround(VW * 0.5)}\" cy=\"${iround(hy_px)}\" rx=\"1180\" ry=\"${iround(96.0 + 40.0 * look.sun_str)}\" fill=\"${look.horizon}\" opacity=\"${wfnum(0.26 + 0.10 * look.under)}\" filter=\"url(#haze)\"/>\n")
+    svg.push("<ellipse cx=\"${iround(VW * 0.5)}\" cy=\"${iround(hy_px + 26.0)}\" rx=\"1000\" ry=\"26\" fill=\"${mix_hex(look.horizon, look.light, 0.5)}\" opacity=\"0.20\" filter=\"url(#streak)\"/>\n")
+    svg.push("<ellipse cx=\"${iround(sun_x)}\" cy=\"${iround(sun_y)}\" rx=\"640\" ry=\"500\" fill=\"url(#sunhalo)\"/>\n")
+    svg.push("<ellipse cx=\"${iround(sun_x)}\" cy=\"${iround(sun_y)}\" rx=\"760\" ry=\"24\" fill=\"${look.sun}\" opacity=\"${wfnum(0.07 * look.sun_str)}\" filter=\"url(#streak)\"/>\n")
+    svg.push("<circle cx=\"${iround(sun_x)}\" cy=\"${iround(sun_y)}\" r=\"${iround(230.0 * (0.6 + 0.4 * look.sun_str))}\" fill=\"url(#suncore)\"/>\n")
+    svg.push(vein_svg(look))
+    svg.push(bokeh_svg(a, look))
+    svg.push("<rect width=\"1720\" height=\"720\" fill=\"url(#vig)\"/>\n")
     svg.push("<rect width=\"1720\" height=\"720\" filter=\"url(#grain)\" opacity=\"${wfnum(grain_op)}\"/>\n")
     svg.push("</svg>\n")
     svg

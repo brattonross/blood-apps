@@ -1,0 +1,300 @@
+namespace bsound
+
+pub const CUE_RATE: u32 = 48000u32
+
+priv const HERO_LUFS: f32 = -24.0
+priv const HERO_CEIL: f32 = -3.0
+priv const ACCENT_LUFS: f32 = -27.0
+priv const ACCENT_CEIL: f32 = -4.0
+priv const WS_LUFS: f32 = -30.0
+priv const WS_CEIL: f32 = -6.0
+priv const UI_LUFS: f32 = -32.0
+priv const UI_CEIL: f32 = -9.0
+
+priv const HERO: f64 = 0.30
+priv const ACCENT: f64 = 0.22
+priv const TACTILE: f64 = 0.16
+priv const SHIMMER: f64 = 0.12
+
+priv const MINOR_SCALE: [f64; 5] = [146.83, 174.61, 196.00, 220.00, 261.63]
+
+@derive(Copy)
+pub struct SoundParams {
+    pub gain: f64 = 1.0
+    pub transpose: i32 = 0
+    pub muted: bool = false
+    pub variant: u32 = 0u32
+}
+
+pub struct CueInfo {
+    pub name: str
+    pub ms: f64
+    pub hero: bool
+}
+
+pub fn cue_infos() -> Vec<CueInfo> {
+    let v: Vec<CueInfo> = Vec.new()
+    v.push(CueInfo { name: "ws1", ms: 420.0, hero: false })
+    v.push(CueInfo { name: "ws2", ms: 420.0, hero: false })
+    v.push(CueInfo { name: "ws3", ms: 420.0, hero: false })
+    v.push(CueInfo { name: "ws4", ms: 420.0, hero: false })
+    v.push(CueInfo { name: "ws5", ms: 420.0, hero: false })
+    v.push(CueInfo { name: "open", ms: 280.0, hero: false })
+    v.push(CueInfo { name: "close", ms: 260.0, hero: false })
+    v.push(CueInfo { name: "flip", ms: 340.0, hero: false })
+    v.push(CueInfo { name: "brush", ms: 300.0, hero: false })
+    v.push(CueInfo { name: "tick", ms: 160.0, hero: false })
+    v.push(CueInfo { name: "whoosh", ms: 480.0, hero: false })
+    v.push(CueInfo { name: "notify", ms: 1100.0, hero: false })
+    v.push(CueInfo { name: "notify_urgent", ms: 950.0, hero: false })
+    v.push(CueInfo { name: "done", ms: 950.0, hero: false })
+    v.push(CueInfo { name: "fail", ms: 760.0, hero: false })
+    v.push(CueInfo { name: "success", ms: 1350.0, hero: true })
+    v.push(CueInfo { name: "commit", ms: 1250.0, hero: true })
+    v.push(CueInfo { name: "lock", ms: 680.0, hero: true })
+    v.push(CueInfo { name: "unlock", ms: 760.0, hero: true })
+    v.push(CueInfo { name: "screenshot", ms: 360.0, hero: false })
+    v.push(CueInfo { name: "startup", ms: 2500.0, hero: true })
+    v.push(CueInfo { name: "gong", ms: 5600.0, hero: true })
+    v.push(CueInfo { name: "focus_in", ms: 1910.0, hero: false })
+    v.push(CueInfo { name: "focus_out", ms: 1310.0, hero: false })
+    v.push(CueInfo { name: "horizon", ms: 1810.0, hero: false })
+    v.push(CueInfo { name: "idle_in", ms: 1610.0, hero: false })
+    v.push(CueInfo { name: "idle_out", ms: 1010.0, hero: false })
+    v.push(CueInfo { name: "dusk", ms: 2410.0, hero: false })
+    v.push(CueInfo { name: "dawn", ms: 2005.0, hero: false })
+    v.push(CueInfo { name: "suspend", ms: 1500.0, hero: false })
+    v.push(CueInfo { name: "resume", ms: 1750.0, hero: false })
+    v.push(CueInfo { name: "low_battery", ms: 1400.0, hero: false })
+    v.push(CueInfo { name: "wifi_on", ms: 820.0, hero: false })
+    v.push(CueInfo { name: "wifi_off", ms: 820.0, hero: false })
+    v.push(CueInfo { name: "thermal", ms: 1600.0, hero: false })
+    v.push(CueInfo { name: "plug", ms: 950.0, hero: false })
+    v.push(CueInfo { name: "unplug", ms: 950.0, hero: false })
+    v.push(CueInfo { name: "blood_moon", ms: 7000.0, hero: true })
+    v.push(CueInfo { name: "daybreak", ms: 4600.0, hero: true })
+    v.push(CueInfo { name: "build_done", ms: 3450.0, hero: true })
+    v.push(CueInfo { name: "notify_chat", ms: 1250.0, hero: false })
+    v.push(CueInfo { name: "notify_cal", ms: 1250.0, hero: false })
+    v.push(CueInfo { name: "notify_sys", ms: 1650.0, hero: false })
+    v.push(CueInfo { name: "notify_media", ms: 1450.0, hero: false })
+    v
+}
+
+pub fn canonical(name: str) -> str {
+    if name == "verify" { return "success" }
+    if name == "proof" { return "commit" }
+    if name == "error" { return "fail" }
+    if name == "window_open" { return "open" }
+    if name == "window_close" { return "close" }
+    if name == "notification" { return "notify" }
+    if name == "battery_low" || name == "low_battery" { return "low_battery" }
+    if name == "wifi_connect" || name == "wifi_up" { return "wifi_on" }
+    if name == "wifi_disconnect" || name == "wifi_down" { return "wifi_off" }
+    if name == "power_plug" || name == "ac_on" { return "plug" }
+    if name == "power_unplug" || name == "ac_off" { return "unplug" }
+    if name == "overheat" { return "thermal" }
+    if name == "sleep" { return "suspend" }
+    if name == "wake" { return "resume" }
+    if name == "bell" || name == "first_launch" { return "daybreak" }
+    if name == "build_complete" { return "build_done" }
+    name.clone()
+}
+
+pub fn is_cue(name: str) -> bool {
+    let n: str = canonical(name)
+    for c in cue_infos() {
+        if c.name == n { return true }
+    }
+    false
+}
+
+
+fn json_opt_f64(text: str, key: str) -> Option<f64> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_f64(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn json_opt_i64(text: str, key: str) -> Option<i64> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_i64(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn json_opt_bool(text: str, key: str) -> Option<bool> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_bool(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn parse_sound_params(text: str) -> SoundParams {
+    let p: SoundParams = SoundParams {}
+    match json_opt_f64(text, "sound_gain") {
+        .Some(v) => if std.f64.is_finite(v) && v >= 0.0 && v <= 4.0 { p.gain = v },
+        .None => (),
+    }
+    match json_opt_i64(text, "sound_transpose") {
+        .Some(v) => if v >= -24i64 && v <= 24i64 { p.transpose = v.to_i32() },
+        .None => (),
+    }
+    match json_opt_bool(text, "sound_muted") {
+        .Some(v) => p.muted = v,
+        .None => (),
+    }
+    p
+}
+
+pub fn semis(hz: f64, semitones: i32) -> f64 {
+    hz * std.f64.pow(2.0, semitones.to_f64() / 12.0)
+}
+
+fn nts(ms: f64) -> u64 {
+    audio.ms_to_ns(ms)
+}
+
+fn pitch_var(hz: f64, v: u32, salt: u32) -> f64 {
+    let k: f64 = ((v + salt) % 5u32).to_f64() - 2.0
+    hz * (1.0 + k * 0.0018)
+}
+
+fn pan_var(pan: f32, v: u32, salt: u32) -> f32 {
+    let k: f32 = ((v + salt) % 7u32).to_f32() - 3.0f32
+    pan + k * 0.008f32
+}
+
+fn gain_var(g: f64, v: u32, salt: u32) -> f64 {
+    g * (0.94 + 0.02 * ((v + salt) % 4u32).to_f64())
+}
+
+fn ws_cue(step: u64, t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(420.0), CUE_RATE)
+    let hz = pitch_var(semis(MINOR_SCALE[step % 5u64], t), v, step.to_u32() * 3u32)
+    let pan: f32 = pan_var((step.to_f64() - 2.0).to_f32() * 0.09f32, v, step.to_u32())
+    tr.strike(nts(12.0), audio.sfx.ModalMaterial.Wood, hz * 0.5, 280.0, 0.42, pan, gain_var(TACTILE * 0.72, v, 1u32))
+    tr.strike(nts(16.0), audio.sfx.ModalMaterial.Bell, hz, 300.0, 0.20, -pan * 0.6, gain_var(TACTILE * 0.50, v, 2u32))
+    tr.strike(nts(10.0), audio.sfx.ModalMaterial.Felt, hz * 0.25, 240.0, 0.16, pan * 0.3, gain_var(TACTILE * 0.42, v, 3u32))
+    tr.add_early_reflections(0.10)
+    tr.master_clean(WS_LUFS, WS_CEIL)
+}
+
+fn render_open(t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(280.0), CUE_RATE)
+    tr.strike(nts(8.0), audio.sfx.ModalMaterial.Felt, pitch_var(semis(110.0, t), v, 1u32), 150.0, 0.16, pan_var(-0.03f32, v, 2u32), TACTILE * 0.42)
+    tr.strike(nts(12.0), audio.sfx.ModalMaterial.Wood, pitch_var(semis(164.81, t), v, 3u32), 190.0, 0.36, pan_var(0.04f32, v, 4u32), gain_var(TACTILE * 0.64, v, 2u32))
+    tr.strike(nts(66.0), audio.sfx.ModalMaterial.Bell, pitch_var(semis(220.0, t), v, 5u32), 170.0, 0.14, pan_var(0.08f32, v, 6u32), TACTILE * 0.30)
+    tr.add_early_reflections(0.08)
+    tr.master_clean(UI_LUFS, UI_CEIL)
+}
+
+fn render_close(t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(260.0), CUE_RATE)
+    tr.strike(nts(8.0), audio.sfx.ModalMaterial.Felt, pitch_var(semis(98.0, t), v, 1u32), 160.0, 0.15, pan_var(0.03f32, v, 2u32), TACTILE * 0.40)
+    tr.strike(nts(12.0), audio.sfx.ModalMaterial.Wood, pitch_var(semis(130.81, t), v, 3u32), 180.0, 0.32, pan_var(-0.04f32, v, 4u32), gain_var(TACTILE * 0.60, v, 2u32))
+    tr.strike(nts(56.0), audio.sfx.ModalMaterial.Bell, pitch_var(semis(196.0, t), v, 5u32), 160.0, 0.12, pan_var(-0.08f32, v, 6u32), TACTILE * 0.24)
+    tr.add_early_reflections(0.08)
+    tr.master_clean(UI_LUFS, UI_CEIL)
+}
+
+fn render_flip(t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(340.0), CUE_RATE)
+    tr.strike(nts(6.0), audio.sfx.ModalMaterial.Felt, pitch_var(semis(92.5, t), v, 1u32), 180.0, 0.16, pan_var(-0.04f32, v, 2u32), TACTILE * 0.44)
+    tr.strike(nts(10.0), audio.sfx.ModalMaterial.Wood, pitch_var(semis(185.0, t), v, 3u32), 240.0, 0.34, pan_var(0.04f32, v, 4u32), gain_var(TACTILE * 0.52, v, 2u32))
+    tr.strike(nts(22.0), audio.sfx.ModalMaterial.Glass, pitch_var(semis(370.0, t), v, 5u32), 180.0, 0.18, pan_var(0.08f32, v, 6u32), SHIMMER * 0.22)
+    tr.add_early_reflections(0.08)
+    tr.master_clean(UI_LUFS, UI_CEIL)
+}
+
+fn render_brush(t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(300.0), CUE_RATE)
+    tr.brush(nts(8.0), 60.0, pitch_var(620.0, v, 1u32), 0.06, TACTILE * 0.36)
+    tr.strike(nts(10.0), audio.sfx.ModalMaterial.Felt, pitch_var(semis(110.0, t), v, 3u32), 170.0, 0.14, pan_var(-0.04f32, v, 4u32), TACTILE * 0.24)
+    tr.add_early_reflections(0.06)
+    tr.master_clean(UI_LUFS, UI_CEIL)
+}
+
+fn render_tick(t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(160.0), CUE_RATE)
+    tr.strike(nts(4.0), audio.sfx.ModalMaterial.Wood, pitch_var(semis(196.0, t), v, 1u32), 100.0, 0.28, 0.0, gain_var(TACTILE * 0.32, v, 2u32))
+    tr.strike(nts(6.0), audio.sfx.ModalMaterial.Felt, pitch_var(semis(98.0, t), v, 3u32), 120.0, 0.16, 0.0, TACTILE * 0.28)
+    tr.add_early_reflections(0.05)
+    tr.master_clean(UI_LUFS, UI_CEIL)
+}
+
+fn render_whoosh(t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(480.0), CUE_RATE)
+    tr.sweep(nts(12.0), 300.0, pitch_var(semis(110.0, t), v, 1u32), pitch_var(semis(330.0, t), v, 2u32), 2.2, -0.22, 0.22, ACCENT * 0.32)
+    tr.strike(nts(90.0), audio.sfx.ModalMaterial.Felt, pitch_var(semis(82.4, t), v, 3u32), 260.0, 0.14, pan_var(0.08f32, v, 4u32), TACTILE * 0.22)
+    tr.add_early_reflections(0.08)
+    tr.master_clean(UI_LUFS, UI_CEIL)
+}
+
+fn render_screenshot(t: i32, v: u32) -> audio.Buffer {
+    let tr = audio.sfx.Track.new(nts(360.0), CUE_RATE)
+    tr.strike(nts(6.0), audio.sfx.ModalMaterial.Metal, pitch_var(semis(196.0, t), v, 1u32), 140.0, 0.30, pan_var(-0.04f32, v, 2u32), TACTILE * 0.36)
+    tr.strike(nts(8.0), audio.sfx.ModalMaterial.Felt, pitch_var(semis(110.0, t), v, 3u32), 170.0, 0.15, pan_var(0.04f32, v, 4u32), TACTILE * 0.36)
+    tr.strike(nts(16.0), audio.sfx.ModalMaterial.Wood, pitch_var(semis(220.0, t), v, 5u32), 180.0, 0.28, pan_var(0.06f32, v, 6u32), TACTILE * 0.26)
+    tr.add_early_reflections(0.08)
+    tr.master_clean(UI_LUFS, UI_CEIL)
+}
+
+pub fn render_cue(name: str, params: SoundParams) -> audio.Buffer {
+    let n: str = canonical(name)
+    if is_studio_cue(n) {
+        let v: u32 = params.variant
+        let cents: f64 = (((v * 3u32 + 1u32) % 5u32).to_f64()) * 2.0
+        let pan: f32 = ((((v + 2u32) % 7u32).to_f32()) - 3.0f32) * 0.012f32
+        let delay_ms: f64 = ((v * 2u32) % 5u32).to_f64() * 2.0
+        if n == "notify_chat" || n == "notify_cal" || n == "notify_sys" || n == "notify_media" {
+            let base: str = "notify"
+            let semis: f64 = if n == "notify_chat" { 4.0 } else if n == "notify_cal" { 7.0 } else if n == "notify_sys" { -4.0 } else { -2.0 }
+            return vary_studio(render_studio_cue(base), semis + cents * 0.04, pan * 1.4f32, delay_ms)
+        }
+        return vary_studio(render_studio_cue(n), cents * 0.01, pan, delay_ms)
+    }
+    let t: i32 = params.transpose
+    let v: u32 = params.variant
+    if n == "ws1" { return ws_cue(0u64, t, v) }
+    if n == "ws2" { return ws_cue(1u64, t, v) }
+    if n == "ws3" { return ws_cue(2u64, t, v) }
+    if n == "ws4" { return ws_cue(3u64, t, v) }
+    if n == "ws5" { return ws_cue(4u64, t, v) }
+    if n == "open" { return render_open(t, v) }
+    if n == "close" { return render_close(t, v) }
+    if n == "flip" { return render_flip(t, v) }
+    if n == "brush" { return render_brush(t, v) }
+    if n == "tick" { return render_tick(t, v) }
+    if n == "whoosh" { return render_whoosh(t, v) }
+    if n == "screenshot" { return render_screenshot(t, v) }
+    return render_tick(t, v)
+}
+
+pub fn apply_gain(move buf: audio.Buffer, gain: f64) -> audio.Buffer {
+    let g: f64 = if std.f64.is_finite(gain) && gain > 0.0 { std.num.min(gain, 4.0) } else { 0.0 }
+    for i in 0..buf.samples.len() {
+        buf.samples[i] = (buf.samples[i].to_f64() * g).to_f32()
+    }
+    buf
+}
+
+pub fn peak_of(buf: audio.Buffer) -> f32 {
+    let p: f32 = 0.0
+    for i in 0..buf.samples.len() {
+        let v = buf.samples[i].abs()
+        if v > p { p = v }
+    }
+    p
+}
+
+pub fn pcm_i16(buf: audio.Buffer) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(buf.samples.len() * 2u64)
+    for i in 0..buf.samples.len() {
+        let s: f64 = buf.samples[i].to_f64()
+        let x: f64 = if s > 0.999 { 0.999 } else if s < -0.999 { -0.999 } else { s }
+        let q: i32 = (x * 32767.0).to_i32()
+        let u: i32 = q & 0xFFFF
+        out.push_u16_le(u.to_u16())
+    }
+    let v: Vec<u8> = out.into_vec()
+    v
+}

@@ -1,0 +1,127 @@
+namespace bperimeter
+
+test "bperimeter: sanitize strips control characters and truncates on boundaries" {
+    assert sanitize_text("  Slack\tDeploy\nnow  ", 40u64) == "Slack Deploy now"
+    assert sanitize_text("abcdef", 3u64) == "abc"
+    assert sanitize_text("héllo", 2u64) == "h"
+    assert sanitize_text("", 10u64) == ""
+}
+
+test "bperimeter: events parse from tab separated shim records" {
+    match parse_event("Slack\tDeploy failed\t2") {
+        .Some(ev) => {
+            assert ev.app == "Slack"
+            assert ev.summary == "Deploy failed"
+            assert ev.urgency == 2u64
+        },
+        .None => assert false,
+    }
+    match parse_event("Thunderbird\tBuild\t1") {
+        .Some(ev) => {
+            assert ev.app == "Thunderbird"
+            assert ev.urgency == 1u64
+        },
+        .None => assert false,
+    }
+    assert parse_event("not-an-event") is .None
+    assert parse_event("") is .None
+    assert parse_urgency("9") == 2u64
+}
+
+test "bperimeter: apps map to quiet or ambient classes" {
+    assert policy_for("Slack") is .Quiet
+    assert policy_for("discord") is .Quiet
+    assert policy_for("KTorrent") is .Quiet
+    assert policy_for("Thunderbird") is .Ambient
+    assert policy_for("Backup") is .Ambient
+}
+
+test "bperimeter: quiet apps only aggregate, ambient apps pulse and rate limit" {
+    let st: State = State {}
+    let a: Outcome = record_event(mut st, Event { app: "Slack", summary: "one", urgency: 1u64 }, 1_000u64)
+    assert !a.emitted
+    assert st.tokens == TOKENS_PER_WINDOW
+    let b: Outcome = record_event(mut st, Event { app: "Slack", summary: "two", urgency: 1u64 }, 2_000u64)
+    assert !b.emitted
+    assert st.items.len() == 1u64
+    assert st.items[0].count == 2u64
+    assert st.items[0].title == "two"
+
+    let c: Outcome = record_event(mut st, Event { app: "Mail", summary: "hi", urgency: 1u64 }, 3_000u64)
+    assert c.emitted
+    assert !c.spent
+    assert (c.strength.to_f64() - 0.44).abs() < 0.001
+    let d: Outcome = record_event(mut st, Event { app: "Mail", summary: "again", urgency: 1u64 }, 3_100u64)
+    assert !d.emitted
+    assert st.items[1].count == 2u64
+    let e: Outcome = record_event(mut st, Event { app: "Mail", summary: "later", urgency: 1u64 }, 3_400u64)
+    assert e.emitted
+    assert pending_count(st) == 5u64
+}
+
+test "bperimeter: critical events spend knock tokens and refill hourly" {
+    let st: State = State {}
+    let a: Outcome = record_event(mut st, Event { app: "Backup", summary: "failed", urgency: 2u64 }, 10_000u64)
+    assert a.emitted
+    assert a.spent
+    assert a.kind is .Knock
+    assert st.tokens == 2u64
+    let b: Outcome = record_event(mut st, Event { app: "Backup", summary: "failed", urgency: 2u64 }, 11_000u64)
+    assert b.spent
+    assert st.tokens == 1u64
+    let c: Outcome = record_event(mut st, Event { app: "Backup", summary: "failed", urgency: 2u64 }, 12_000u64)
+    assert c.spent
+    assert st.tokens == 0u64
+    let d: Outcome = record_event(mut st, Event { app: "Backup", summary: "still failing", urgency: 2u64 }, 13_000u64)
+    assert d.emitted
+    assert !d.spent
+    assert d.kind is .Ambient
+    assert st.tokens == 0u64
+    let e: Outcome = record_event(mut st, Event { app: "Backup", summary: "fresh", urgency: 2u64 }, 10_000u64 + TOKEN_WINDOW_MS)
+    assert e.spent
+    assert st.tokens == 2u64
+}
+
+test "bperimeter: titles expire while counts remain" {
+    let st: State = State {}
+    record_event(mut st, Event { app: "Mail", summary: "secret", urgency: 1u64 }, 5_000u64)
+    expire_titles(mut st, 5_000u64 + DETAIL_TTL_MS - 1u64)
+    assert st.items[0].title == "secret"
+    expire_titles(mut st, 5_000u64 + DETAIL_TTL_MS)
+    assert st.items[0].title == ""
+    assert st.items[0].count == 1u64
+}
+
+test "bperimeter: edge level grows with pending and critical items" {
+    let empty: State = State {}
+    assert compute_level(empty) == 0.0
+    let st: State = State {}
+    record_event(mut st, Event { app: "Slack", summary: "x", urgency: 1u64 }, 1_000u64)
+    let one: f64 = compute_level(st)
+    assert one > 0.24 && one < 0.27
+    record_event(mut st, Event { app: "Backup", summary: "x", urgency: 2u64 }, 2_000u64)
+    let two: f64 = compute_level(st)
+    assert two > one
+    assert two <= 0.62
+}
+
+test "bperimeter: digest and meta roundtrip" {
+    let st: State = State {}
+    record_event(mut st, Event { app: "Slack", summary: "two", urgency: 1u64 }, 1_000u64)
+    record_event(mut st, Event { app: "Mail", summary: "subject", urgency: 2u64 }, 2_000u64)
+    record_event(mut st, Event { app: "Slack", summary: "three", urgency: 1u64 }, 3_000u64)
+    let digest: str = digest_text(st)
+    let back: Vec<Item> = parse_digest(digest)
+    assert back.len() == 2u64
+    assert back[0].app == "Slack"
+    assert back[0].count == 2u64
+    assert back[0].title == "three"
+    assert back[1].app == "Mail"
+    assert back[1].urgency == 2u64
+    let meta: str = meta_text(st)
+    assert (meta_u64(meta, "tokens") ?? 99u64) == st.tokens
+    assert (meta_u64(meta, "total") ?? 99u64) == 3u64
+    assert (meta_u64(meta, "seq") ?? 0u64) == 3u64
+    assert (meta_u64(meta, "window_ms") ?? 0u64) == 1_000u64
+    assert meta_u64(meta, "nope") is .None
+}

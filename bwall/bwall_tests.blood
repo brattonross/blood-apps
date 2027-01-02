@@ -1,0 +1,140 @@
+namespace bwall
+
+test "bwall: hex colours parse with fallbacks" {
+    assert parse_hex("#dc1f3a", 0u32) == 0xdc1f3au32
+    assert parse_hex(" #0a0909 ", 0u32) == 0x0a0909u32
+    assert parse_hex("#ff5e70", 0u32) == 0xff5e70u32
+    assert parse_hex("bad", 123u32) == 123u32
+    assert parse_hex("#zzzzzz", 456u32) == 456u32
+    assert parse_hex("#ABC", 789u32) == 789u32
+    assert hex_color(0xdc1f3au32) == "#dc1f3a"
+    assert hex_color(0x070707u32) == "#070707"
+}
+
+
+
+test "bwall: reduced motion flag parsing" {
+    assert parse_motion_flag("on\n")
+    assert parse_motion_flag("1")
+    assert !parse_motion_flag("off\n")
+    assert !parse_motion_flag("")
+}
+
+test "bwall: palette and attunement parsing" {
+    let st: FieldState = parse_palette("{\"bg\":\"#070707\",\"bg_dim\":\"#101010\",\"surface\":\"#160f11\",\"accent\":\"#ca2746\",\"accent_text\":\"#da4461\"}")
+    assert st.bg == 0x070707u32
+    assert st.bg_dim == 0x101010u32
+    assert st.surface == 0x160f11u32
+    assert st.accent == 0xca2746u32
+    assert st.accent_text == 0xda4461u32
+    let a: FieldState = apply_attunement(mut st, "{\"enabled\":true,\"energy\":0.72,\"pulse\":0.58,\"seed\":12345}")
+    assert (a.energy - 0.72f32).abs() < 0.001f32
+    assert (a.pulse - 0.58f32).abs() < 0.001f32
+    assert (a.seed - 12345.0f32).abs() < 0.1f32
+    let off: FieldState = apply_attunement(mut st, "{\"enabled\":false,\"energy\":1.0,\"pulse\":1.0,\"seed\":9}")
+    assert (off.energy - 0.30f32).abs() < 0.001f32
+    assert (off.pulse - 0.25f32).abs() < 0.001f32
+    assert (off.seed - 17.0f32).abs() < 0.1f32
+    let clamped: FieldState = apply_attunement(mut st, "{\"enabled\":true,\"energy\":9.0,\"pulse\":-4.0,\"seed\":99999999}")
+    assert clamped.energy == 1.0f32
+    assert clamped.pulse == 0.0f32
+    assert clamped.seed == 1000000.0f32
+}
+
+test "bwall: perimeter bridge parses level and pulse" {
+    assert (parse_perimeter_level("level=0.55\npending=6\ncritical=1\n") - 0.55f32).abs() < 0.001f32
+    assert parse_perimeter_level("level=9\n") == 1.0f32
+    assert parse_perimeter_level("level=-2\n") == 0.0f32
+    assert parse_perimeter_level("junk") == 0.0f32
+    let (seq, strength): (u64, f32) = parse_perimeter_pulse("seq=7\nstrength=0.95\n")
+    assert seq == 7u64
+    assert (strength - 0.95f32).abs() < 0.001f32
+    let (s2, p2): (u64, f32) = parse_perimeter_pulse("strength=0.4\n")
+    assert s2 == 0u64
+    assert (p2 - 0.4f32).abs() < 0.001f32
+}
+
+test "bwall: scene state parses tempo and levels" {
+    let state: str = "context=deep-work\ntempo=0.62\nheat=0.41\ntasks=1\nhorizon=0.25\npressure=0.1\nidle=0.3\n"
+    assert (parse_scene_f32(state, "tempo", 1.0f32) - 0.62f32).abs() < 0.001f32
+    assert (parse_scene_f32(state, "heat", 0.0f32) - 0.41f32).abs() < 0.001f32
+    assert (parse_scene_f32(state, "horizon", 0.0f32) - 0.25f32).abs() < 0.001f32
+    assert (parse_scene_f32(state, "pressure", 0.0f32) - 0.10f32).abs() < 0.001f32
+    assert (parse_scene_f32(state, "idle", 0.0f32) - 0.30f32).abs() < 0.001f32
+    assert parse_scene_f32(state, "missing", 0.7f32) == 0.7f32
+    assert parse_scene_f32("tempo=", "tempo", 1.0f32) == 1.0f32
+    assert parse_scene_f32("tempo=nope\n", "tempo", 1.0f32) == 1.0f32
+}
+
+test "bwall: attunement media tint parses" {
+    let st: FieldState = parse_palette("{\"accent\":\"#dc1f3a\"}")
+    let on: FieldState = apply_attunement(mut st, "{\"enabled\":true,\"media_active\":true,\"media_color\":\"#b05cff\"}")
+    assert on.media_active
+    assert on.media_color == 0xb05cffu32
+    let off: FieldState = apply_attunement(mut st, "{\"enabled\":true,\"media_active\":false,\"media_color\":\"#b05cff\"}")
+    assert !off.media_active && off.media_color == 0u32
+    let disabled: FieldState = apply_attunement(mut st, "{\"enabled\":false,\"media_active\":true,\"media_color\":\"#b05cff\"}")
+    assert !disabled.media_active
+    assert disabled.look == 0i32
+}
+
+test "bwall: DreamPeace looks follow album, context and mood" {
+    assert look_name(0i32) == "theme"
+    assert look_name(1i32) == "tryptophan"
+    assert look_name(3i32) == "snow-day"
+    assert look_name(6i32) == "dawn-shifter"
+    assert look_name(7i32) == "beautiful-day"
+    assert is_dreampeace_artist("Dreampeace")
+    assert is_dreampeace_artist("DREAM PEACE")
+    assert !is_dreampeace_artist("Devin Townsend")
+    assert album_look("Snow Day") == 3i32
+    assert album_look("Harmonic Dharma") == 2i32
+    assert album_look("Dawn Shifter (Deluxe)") == 6i32
+    assert album_look("Unknown") == 0i32
+    assert dream_look(LookQuery { artist: "Dreampeace", album: "Snow Day", context: "listening", mood: "auto" }) == 3i32
+    assert dream_look(LookQuery { artist: "Dreampeace", album: "", context: "general", mood: "auto" }) == 1i32
+    assert dream_look(LookQuery { artist: "Other Artist", album: "Snow Day", context: "deep-work", mood: "auto" }) == 3i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "night", mood: "auto" }) == 6i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "idle", mood: "auto" }) == 6i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "deep-work", mood: "low" }) == 1i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "deep-work", mood: "calm" }) == 2i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "build", mood: "auto" }) == 4i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "gaming", mood: "auto" }) == 7i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "browsing", mood: "auto" }) == 5i32
+    assert dream_look(LookQuery { artist: "", album: "", context: "general", mood: "lit" }) == 7i32
+    let st: FieldState = parse_palette("{\"accent\":\"#dc1f3a\"}")
+    let at: FieldState = apply_attunement(mut st, "{\"enabled\":true,\"context\":\"deep-work\",\"mood\":\"auto\",\"media_active\":true,\"media_color\":\"#b05cff\",\"media_artist\":\"Dreampeace\",\"media_album\":\"Sky Gods\"}")
+    assert at.look == 4i32
+    let night: FieldState = apply_attunement(mut st, "{\"enabled\":true,\"context\":\"night\",\"mood\":\"auto\"}")
+    assert night.look == 6i32
+    let off: FieldState = apply_attunement(mut st, "{\"enabled\":false,\"context\":\"night\",\"mood\":\"auto\"}")
+    assert off.look == 0i32
+}
+
+test "bwall: dungeon palette selects the dungeon look" {
+    assert look_name(8i32) == "dungeon"
+    assert is_dungeon_palette("{\"name\":\"dungeon\",\"mode\":\"dark\"}")
+    assert !is_dungeon_palette("{\"name\":\"inkfield\",\"mode\":\"dark\"}")
+    assert !is_dungeon_palette("")
+}
+
+test "bwall: cathedral state helpers parse context, profile and flags" {
+    let state: str = "context=gaming\npressure_reason=battery 14%\nwin_present=1\nwin_x=10\nwin_y=20\nwin_w=300\nwin_h=200\nwin_fullscreen=0\n"
+    assert parse_scene_str(state, "context") == "gaming"
+    assert parse_scene_str(state, "missing") == ""
+    assert parse_scene_str(state, "pressure_reason") == "battery 14%"
+    assert context_code("deep-work") == 1i32
+    assert context_code("gaming") == 2i32
+    assert context_code("listening") == 3i32
+    assert context_code("build") == 4i32
+    assert context_code("general") == 0i32
+    assert (profile_fx("calm") - 0.35f32).abs() < 0.001f32
+    assert (profile_fx("full-ritual") - 1.25f32).abs() < 0.001f32
+    assert (profile_fx("dungeon") - 1.0f32).abs() < 0.001f32
+    assert parse_on_flag("on=1\nname=blood\n")
+    assert parse_on_flag("1\n")
+    assert !parse_on_flag("off\n")
+    assert !parse_on_flag("")
+    assert (parse_scene_f32(state, "win_x", 0.0f32) - 10.0f32).abs() < 0.001f32
+    assert (parse_scene_f32(state, "win_h", 0.0f32) - 200.0f32).abs() < 0.001f32
+}

@@ -30,17 +30,24 @@ typedef struct {
     pid_t last_pid;
     int remaining;
     int status;
+    long seq;
     char label[256];
 } BshJob;
 
 static BshJob g_jobs[BSH_MAX_JOBS];
-static int g_current_job = -1;
 static int g_last_job_id = 0;
+static long g_next_seq = 0;
 static volatile sig_atomic_t g_winch = 0;
+static volatile sig_atomic_t g_chld = 0;
 
 static void bsh_on_winch(int sig) {
     (void)sig;
     g_winch = 1;
+}
+
+static void bsh_on_chld(int sig) {
+    (void)sig;
+    g_chld = 1;
 }
 
 static void bsh_raw_from_orig(struct termios *out) {
@@ -81,6 +88,11 @@ int bsh_init(void) {
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
     sigaction(SIGWINCH, &sa, NULL);
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = bsh_on_chld;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGCHLD, &sa, NULL);
     return 0;
 }
 
@@ -149,6 +161,10 @@ int bsh_read_byte_timeout(int ms) {
         rc = poll(&pfd, 1, ms);
         if (rc < 0 && errno == EINTR && g_winch) return -2;
     } while (rc < 0 && errno == EINTR);
+    if (rc < 0 && errno == EINTR && g_chld) {
+        g_chld = 0;
+        return -3;
+    }
     if (rc <= 0) return -1;
     return bsh_read_byte();
 }
@@ -156,11 +172,20 @@ int bsh_read_byte_timeout(int ms) {
 int bsh_read_byte(void) {
     unsigned char c;
     for (;;) {
+        if (g_winch) return -2;
+        if (g_chld) {
+            g_chld = 0;
+            return -3;
+        }
         ssize_t n = read(STDIN_FILENO, &c, 1);
         if (n == 1) return (int)c;
         if (n == 0) return -1;
         if (errno == EINTR) {
             if (g_winch) return -2;
+            if (g_chld) {
+                g_chld = 0;
+                return -3;
+            }
             continue;
         }
         return -1;
@@ -396,10 +421,47 @@ static int bsh_find_free_job(void) {
 
 static void bsh_clear_job(int idx) {
     memset(&g_jobs[idx], 0, sizeof(g_jobs[idx]));
-    if (g_current_job == idx) g_current_job = -1;
 }
 
-void bsh_reap_jobs(void) {
+static int bsh_pick_current_job(void) {
+    int best = -1;
+    long best_seq = -1;
+    for (int i = 0; i < BSH_MAX_JOBS; i++) {
+        if (!g_jobs[i].used || g_jobs[i].disowned) continue;
+        if (g_jobs[i].seq > best_seq) {
+            best = i;
+            best_seq = g_jobs[i].seq;
+        }
+    }
+    return best;
+}
+
+static int bsh_pick_previous_job(void) {
+    int cur = bsh_pick_current_job();
+    int best = -1;
+    long best_seq = -1;
+    for (int i = 0; i < BSH_MAX_JOBS; i++) {
+        if (i == cur || !g_jobs[i].used || g_jobs[i].disowned) continue;
+        if (g_jobs[i].seq > best_seq) {
+            best = i;
+            best_seq = g_jobs[i].seq;
+        }
+    }
+    return best;
+}
+
+static int bsh_resolve_job(int id) {
+    if (id == 0) return bsh_pick_current_job();
+    if (id == -1) return bsh_pick_previous_job();
+    if (id > 0 && id <= BSH_MAX_JOBS) {
+        int idx = id - 1;
+        if (g_jobs[idx].used && !g_jobs[idx].disowned) return idx;
+    }
+    return -1;
+}
+
+int bsh_reap_jobs(void) {
+    int notified = 0;
     for (int i = 0; i < BSH_MAX_JOBS; i++) {
         if (!g_jobs[i].used) continue;
         if (g_jobs[i].stopped) continue;
@@ -412,6 +474,7 @@ void bsh_reap_jobs(void) {
                 if (g_jobs[i].remaining <= 0) {
                     if (!g_jobs[i].disowned) {
                         dprintf(STDOUT_FILENO, g_raw ? "[%d]+ Done %s\r\n" : "[%d]+ Done %s\n", i + 1, g_jobs[i].label);
+                        notified++;
                     }
                     bsh_clear_job(i);
                     break;
@@ -425,6 +488,7 @@ void bsh_reap_jobs(void) {
             }
         }
     }
+    return notified;
 }
 
 static void bsh_apply_redirs(BshStage *st) {
@@ -467,13 +531,13 @@ static int bsh_store_job(pid_t pgid, pid_t last_pid, int remaining, int stopped,
     job->last_pid = last_pid;
     job->remaining = remaining;
     job->status = status;
+    job->seq = ++g_next_seq;
     if (label && label_len) {
         size_t n = label_len;
         if (n >= sizeof(job->label)) n = sizeof(job->label) - 1;
         memcpy(job->label, label, n);
         job->label[n] = 0;
     }
-    g_current_job = idx;
     g_last_job_id = idx + 1;
     return idx + 1;
 }
@@ -560,7 +624,10 @@ int bsh_run_pipeline(const uint8_t *blob, size_t len, int background, const uint
             int count = 0;
             for (int i = 0; i < n; i++) if (pids[i] > 0) count++;
             if (count <= 0) count = 1;
-            bsh_store_job(pgid, pids[n - 1], count, 0, 0, label, label_len);
+            int job_id = bsh_store_job(pgid, pids[n - 1], count, 0, 0, label, label_len);
+            if (job_id > 0) {
+                dprintf(STDOUT_FILENO, g_raw ? "[%d] %d\r\n" : "[%d] %d\n", job_id, (int)pids[n - 1]);
+            }
             result = 0;
         } else {
             if (g_have_tty) tcsetpgrp(STDIN_FILENO, pgid);
@@ -598,7 +665,10 @@ int bsh_run_pipeline(const uint8_t *blob, size_t len, int background, const uint
             }
             result = last_status;
             if (stopped) {
-                bsh_store_job(pgid, last_pid, remaining > 0 ? remaining : 1, 1, stop_status, label, label_len);
+                int job_id = bsh_store_job(pgid, last_pid, remaining > 0 ? remaining : 1, 1, stop_status, label, label_len);
+                if (job_id > 0) {
+                    dprintf(STDOUT_FILENO, g_raw ? "[%d]+ Stopped %s\r\n" : "[%d]+ Stopped %s\n", job_id, g_jobs[job_id - 1].label);
+                }
                 result = stop_status;
             }
             if (g_have_tty) tcsetpgrp(STDIN_FILENO, g_shell_pgid);
@@ -673,7 +743,7 @@ static int bsh_wait_job(int idx) {
     if (g_have_tty) tcsetpgrp(STDIN_FILENO, job->pgid);
     kill(-job->pgid, SIGCONT);
     job->stopped = 0;
-    g_current_job = idx;
+    job->seq = ++g_next_seq;
     int last_status = job->status;
     int stopped = 0;
     int stop_status = 0;
@@ -707,6 +777,7 @@ static int bsh_wait_job(int idx) {
     if (stopped) {
         job->stopped = 1;
         job->status = stop_status;
+        dprintf(STDOUT_FILENO, g_raw ? "[%d]+ Stopped %s\r\n" : "[%d]+ Stopped %s\n", idx + 1, job->label);
     }
     if (g_have_tty) tcsetpgrp(STDIN_FILENO, g_shell_pgid);
     bsh_apply_raw();
@@ -720,10 +791,11 @@ int bsh_wait_jobs(int id) {
     int last = 0;
     int start = 0;
     int end = BSH_MAX_JOBS;
-    if (id > 0) {
-        if (id > BSH_MAX_JOBS || !g_jobs[id - 1].used) return 127;
-        start = id - 1;
-        end = id;
+    if (id != 0) {
+        int idx = bsh_resolve_job(id);
+        if (idx < 0) return -1;
+        start = idx;
+        end = idx + 1;
     }
     for (int i = start; i < end; i++) {
         if (!g_jobs[i].used) continue;
@@ -768,60 +840,29 @@ int bsh_print_jobs(void) {
 }
 
 int bsh_job_fg(int id) {
-    int idx = -1;
-    if (id > 0) {
-        if (id <= BSH_MAX_JOBS && g_jobs[id - 1].used) idx = id - 1;
-    } else if (g_current_job >= 0 && g_jobs[g_current_job].used) {
-        idx = g_current_job;
-    } else {
-        for (int i = BSH_MAX_JOBS - 1; i >= 0; i--) {
-            if (g_jobs[i].used && !g_jobs[i].disowned) {
-                idx = i;
-                break;
-            }
-        }
-    }
+    int idx = bsh_resolve_job(id);
     if (idx < 0) return -1;
     return bsh_wait_job(idx);
 }
 
 int bsh_job_bg(int id) {
-    int idx = -1;
-    if (id > 0) {
-        if (id <= BSH_MAX_JOBS && g_jobs[id - 1].used) idx = id - 1;
-    } else if (g_current_job >= 0 && g_jobs[g_current_job].used) {
-        idx = g_current_job;
-    } else {
-        for (int i = BSH_MAX_JOBS - 1; i >= 0; i--) {
-            if (g_jobs[i].used && !g_jobs[i].disowned) {
-                idx = i;
-                break;
-            }
-        }
-    }
+    int idx = bsh_resolve_job(id);
     if (idx < 0) return -1;
+    int was_stopped = g_jobs[idx].stopped;
     g_jobs[idx].stopped = 0;
+    g_jobs[idx].seq = ++g_next_seq;
+    if (g_have_tty) tcsetpgrp(STDIN_FILENO, g_shell_pgid);
     kill(-g_jobs[idx].pgid, SIGCONT);
+    if (was_stopped) {
+        dprintf(STDOUT_FILENO, g_raw ? "[%d]+ %s &\r\n" : "[%d]+ %s &\n", idx + 1, g_jobs[idx].label);
+    }
     return 0;
 }
 
 int bsh_job_disown(int id) {
-    int idx = -1;
-    if (id > 0) {
-        if (id <= BSH_MAX_JOBS && g_jobs[id - 1].used) idx = id - 1;
-    } else if (g_current_job >= 0 && g_jobs[g_current_job].used) {
-        idx = g_current_job;
-    } else {
-        for (int i = BSH_MAX_JOBS - 1; i >= 0; i--) {
-            if (g_jobs[i].used && !g_jobs[i].disowned) {
-                idx = i;
-                break;
-            }
-        }
-    }
+    int idx = bsh_resolve_job(id);
     if (idx < 0) return -1;
     g_jobs[idx].disowned = 1;
-    if (g_current_job == idx) g_current_job = -1;
     return 0;
 }
 

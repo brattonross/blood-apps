@@ -1,0 +1,1083 @@
+namespace bscene
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bscene ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bscene ${VERSION_TRIPLE} — local scene state for a reactive, calm desktop
+
+usage: bscene daemon [--seconds N]
+       bscene status
+       bscene map
+       bscene task begin NAME...
+       bscene task end [--code N] [--fail] NAME...
+       bscene task list
+       bscene agenda
+       bscene paths
+       bscene -h | --version
+
+daemon inputs:
+  attunement.json context/mood · task files · agenda file · disk/mem/load/temp/battery ·
+  pointer + focus activity idle timer
+
+daemon outputs:
+  ~/.cache/bscene/state   tempo, heat, horizon, pressure, idle for bwall/bshell
+  ~/.cache/bscene/pulse   one completion ripple per finished task
+
+environment:
+  BSCENE_DIR                 cache directory (default ~/.cache/bscene)
+  BSCENE_AGENDA              agenda file (default ~/.config/bscene/agenda)
+  BSCENE_IDLE_SECS           seconds before idle starts (default 240)
+  BSCENE_IDLE_FULL_SECS      seconds to full idle (default 600)
+  BSCENE_SIM_PRESSURE        force pressure 0..1 (for demo/testing)
+
+agenda format (one event per line, local time):
+  09:30-10:00 Standup
+  14:00 Deep work block
+"
+
+pub const DEFAULT_IDLE_START: u64 = 240u64
+pub const DEFAULT_IDLE_FULL: u64 = 600u64
+pub const HORIZON_MIN: f64 = 15.0
+pub const HEAT_TAU_SECS: f64 = 45.0
+
+pub struct AgendaEvent {
+    pub start_min: u64 = 0u64
+    pub end_min: u64 = 0u64
+    pub title: str = ""
+}
+
+pub struct Horizon {
+    pub value: f64 = 0.0
+    pub title: str = ""
+    pub active: bool = false
+}
+
+pub struct TaskInfo {
+    pub name: str = ""
+    pub started_ms: u64 = 0u64
+    pub ended: bool = false
+}
+
+pub struct TaskHeat {
+    pub heat: f64 = 0.0
+    pub title: str = ""
+    pub count: u64 = 0u64
+}
+
+pub struct Pressure {
+    pub value: f64 = 0.0
+    pub reason: str = "none"
+}
+@derive(Copy)
+pub struct Rgb {
+    pub r: f64 = 0.0
+    pub g: f64 = 0.0
+    pub b: f64 = 0.0
+}
+
+pub struct WindowInfo {
+    pub class: str = ""
+    pub title: str = ""
+    pub x: i64 = 0i64
+    pub y: i64 = 0i64
+    pub w: i64 = 0i64
+    pub h: i64 = 0i64
+    pub fullscreen: u64 = 0u64
+    pub present: bool = false
+}
+
+pub fn fnum(v: f64) -> str {
+    let r: f64 = std.f64.round(v * 10000.0) / 10000.0
+    "${r}"
+}
+
+fn clampf(v: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(v) { lo } else if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn sanitize_text(raw: str, max: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b: u8 = raw.byte(i)
+        if b < 32u8 || b == 127u8 { out.push_byte(32u8) } else { out.push_byte(b) }
+    }
+    let cleaned: str = std.text.from_utf8_lossy(out.view_of()).trim().clone()
+    if max > 0u64 && cleaned.len() > max {
+        let cut: u64 = cleaned.floor_char_boundary(max)
+        return cleaned[0..cut].trim().clone()
+    }
+    cleaned
+}
+
+@overflow(wrap)
+pub fn hash64(s: str) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..s.len() {
+        h ^= s.byte(i).to_u64()
+        h *= 1099511628211u64
+    }
+    h
+}
+
+fn hex_digit(n: u64) -> str {
+    let d: str = "0123456789abcdef"
+    let i: u64 = n & 15u64
+    d[i..i + 1u64].clone()
+}
+
+pub fn hash_hex(s: str) -> str {
+    let h: u64 = hash64(s)
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let shift: u64 = (15u64 - i) * 4u64
+        out.push(hex_digit((h >> shift) & 15u64))
+        i += 1u64
+    }
+    out
+}
+
+pub fn value_after(text: str, key: str) -> Option<str> {
+    let pat: str = "${key}="
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return .None }
+    let start: u64 = pos + pat.len()
+    let n: u64 = text.len()
+    let end: u64 = text.find_from("\n", start) ?? n
+    .Some(text[start..end].trim().clone())
+}
+
+fn parse_u64_opt(s: str) -> Option<u64> {
+    let t: str = s.trim()
+    if t.len() == 0u64 { return .None }
+    try { .Some(std.num.parse_u64(t)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+fn parse_f64_opt(s: str) -> Option<f64> {
+    let t: str = s.trim()
+    if t.len() == 0u64 { return .None }
+    try { .Some(std.num.parse_f64(t)?) } catch { std.Malformed { .. } => .None }
+}
+
+pub fn value_u64(text: str, key: str) -> Option<u64> {
+    match value_after(text, key) {
+        .Some(v) => parse_u64_opt(v),
+        .None => .None,
+    }
+}
+
+fn value_f64(text: str, key: str) -> Option<f64> {
+    match value_after(text, key) {
+        .Some(v) => parse_f64_opt(v),
+        .None => .None,
+    }
+}
+pub fn json_field(text: str, key: str) -> Option<str> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+fn json_index_i64(text: str, key: str, idx: u64) -> Option<i64> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try {
+        let arr = c.field(key)?;
+        .Some(arr.index(idx).as_i64()?)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn parse_active_window(text: str) -> WindowInfo {
+    let w: WindowInfo = WindowInfo {}
+    if text.trim().len() == 0u64 { return w }
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    if json_field(text, "address") is .None { return w }
+    w.present = true
+    w.class = (try { c.opt_str("class")? } catch { std.json.Bad { .. } => .None }) ?? ""
+    w.title = (try { c.opt_str("title")? } catch { std.json.Bad { .. } => .None }) ?? ""
+    w.fullscreen = (try { c.opt_u64("fullscreen")? } catch { std.json.Bad { .. } => .None }) ?? 0u64
+    w.x = json_index_i64(text, "at", 0u64) ?? 0i64
+    w.y = json_index_i64(text, "at", 1u64) ?? 0i64
+    w.w = json_index_i64(text, "size", 0u64) ?? 0i64
+    w.h = json_index_i64(text, "size", 1u64) ?? 0i64
+    if w.w <= 0i64 || w.h <= 0i64 { w.present = false }
+    w
+}
+
+pub fn parse_agenda_time(token: str) -> Option<u64> {
+    let t: str = token.trim()
+    if t.len() != 5u64 || t.byte(2) != ':' { return .None }
+    let h: Option<u64> = parse_u64_opt(t[0..2])
+    let m: Option<u64> = parse_u64_opt(t[3..5])
+    let hh: u64 = h ?? 99u64
+    let mm: u64 = m ?? 99u64
+    if hh >= 24u64 || mm >= 60u64 { return .None }
+    .Some(hh * 60u64 + mm)
+}
+
+pub fn parse_agenda(text: str) -> Vec<AgendaEvent> {
+    let out: Vec<AgendaEvent> = []
+    for raw in text.lines() {
+        let line: str = raw.trim()
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let sp: u64 = line.find(" ") ?? line.len()
+        let token: str = line[0..sp].trim()
+        let rest: str = if sp < line.len() { line[sp..line.len()].trim() } else { "" }
+        let start: u64 = 0u64
+        let end: u64 = 0u64
+        let dash: u64 = token.find("-") ?? token.len()
+        if dash < token.len() {
+            let a: Option<u64> = parse_agenda_time(token[0..dash])
+            let b: Option<u64> = parse_agenda_time(token[dash + 1u64..token.len()])
+            start = a ?? 0u64
+            end = b ?? 0u64
+            if a is .None || b is .None { continue }
+        } else {
+            let a: Option<u64> = parse_agenda_time(token)
+            if a is .None { continue }
+            start = a ?? 0u64
+            end = start + 60u64
+            if end > 1440u64 { end = 1440u64 }
+        }
+        if end <= start { continue }
+        let title: str = if rest.len() > 0u64 { sanitize_text(rest, 80u64) } else { "untitled" }
+        out.push(AgendaEvent { start_min: start, end_min: end, title: title })
+    }
+    out
+}
+
+pub fn horizon_for(events: [AgendaEvent], now_min: u64) -> Horizon {
+    let h: Horizon = Horizon {}
+    let best_delta: u64 = 100000u64
+    let best_title: str = ""
+    for e in events {
+        if now_min >= e.start_min && now_min < e.end_min {
+            h.value = 1.0
+            h.title = e.title.clone()
+            h.active = true
+            return h
+        }
+        if e.start_min > now_min {
+            let delta: u64 = e.start_min - now_min
+            if delta.to_f64() <= HORIZON_MIN && delta < best_delta {
+                best_delta = delta
+                best_title = e.title.clone()
+            }
+        }
+    }
+    if best_delta <= 100000u64 && best_delta.to_f64() <= HORIZON_MIN {
+        h.value = clampf(1.0 - best_delta.to_f64() / HORIZON_MIN, 0.0, 1.0)
+        h.title = best_title
+    }
+    h
+}
+
+pub fn parse_task_text(text: str) -> Option<TaskInfo> {
+    let name: str = match value_after(text, "name") { .Some(v) => sanitize_text(v, 80u64), .None => return .None }
+    let started: u64 = match value_u64(text, "started") { .Some(v) => v, .None => return .None }
+    let ended: u64 = value_u64(text, "ended") ?? 0u64
+    if name.len() == 0u64 { return .None }
+    .Some(TaskInfo { name: name, started_ms: started, ended: ended != 0u64 })
+}
+
+pub fn task_heat(tasks: [TaskInfo], now_ms: u64) -> TaskHeat {
+    let out: TaskHeat = TaskHeat {}
+    let longest: u64 = 0u64
+    for t in tasks {
+        if t.ended { continue }
+        out.count += 1u64
+        let elapsed_ms: u64 = if now_ms > t.started_ms { now_ms - t.started_ms } else { 0u64 }
+        let secs: f64 = elapsed_ms.to_f64() / 1000.0
+        let h: f64 = 0.28 + 0.64 * (1.0 - std.f64.exp(-secs / HEAT_TAU_SECS))
+        if h > out.heat {
+            out.heat = h
+            out.title = t.name.clone()
+        }
+        if elapsed_ms >= longest {
+            longest = elapsed_ms
+            out.title = t.name.clone()
+        }
+    }
+    if out.count > 1u64 {
+        let extra: f64 = 0.06 * (out.count - 1u64).to_f64()
+        out.heat = clampf(out.heat + extra, 0.0, 0.98)
+    }
+    if out.count == 0u64 {
+        out.heat = 0.0
+        out.title = ""
+    }
+    out
+}
+
+pub fn idle_factor(elapsed_secs: f64, start_secs: f64, full_secs: f64) -> f64 {
+    if elapsed_secs >= full_secs { return 1.0 }
+    if elapsed_secs <= start_secs { return 0.0 }
+    if full_secs <= start_secs { return 1.0 }
+    clampf((elapsed_secs - start_secs) / (full_secs - start_secs), 0.0, 1.0)
+}
+
+pub fn context_tempo(ctx: str, mood: str, heat: f64, idle: f64) -> f64 {
+    let c: str = std.text.lower(ctx.trim())
+    let base: f64 = 0.80
+    if c == "deep-work" || c == "deepwork" { base = 0.46 }
+    else if c == "build" { base = 0.62 }
+    else if c == "listening" { base = 0.68 }
+    else if c == "browsing" { base = 0.72 }
+    else if c == "gaming" { base = 0.28 }
+    else if c == "night" { base = 0.26 }
+    else if c == "idle" { base = 0.18 }
+    else { base = 0.70 }
+    let m: str = std.text.lower(mood.trim())
+    let mult: f64 = 1.0
+    if m == "calm" { mult = 0.78 }
+    else if m == "focused" { mult = 0.65 }
+    else if m == "restless" { mult = 1.05 }
+    else if m == "low" { mult = 0.65 }
+    else if m == "lit" { mult = 1.05 }
+    let h: f64 = clampf(heat, 0.0, 1.0)
+    let i: f64 = clampf(idle, 0.0, 1.0)
+    let tempo: f64 = base * mult * (1.0 + 0.06 * h) * (1.0 - 0.68 * i)
+    clampf(tempo, 0.15, 1.15)
+}
+
+fn hex_byte(n: u64) -> str {
+    let hi: u64 = (n >> 4u64) & 15u64
+    let lo: u64 = n & 15u64
+    let d: str = "0123456789abcdef"
+    "${d[hi..hi + 1u64]}${d[lo..lo + 1u64]}"
+}
+
+fn byte_hex(n: i64) -> str {
+    let v: i64 = if n < 0i64 { 0i64 } else if n > 255i64 { 255i64 } else { n }
+    hex_byte(v.to_u64())
+}
+
+pub fn rgb_hex(c: Rgb) -> str {
+    "#${byte_hex(std.f64.round(c.r).to_i64())}${byte_hex(std.f64.round(c.g).to_i64())}${byte_hex(std.f64.round(c.b).to_i64())}"
+}
+
+pub fn parse_hex_rgb(s: str) -> Option<Rgb> {
+    let t: str = s.trim()
+    if t.len() != 7u64 || t.byte(0) != '#' { return .None }
+    let r: Option<u64> = parse_hex2(t[1..3])
+    let g: Option<u64> = parse_hex2(t[3..5])
+    let b: Option<u64> = parse_hex2(t[5..7])
+    if r is .None || g is .None || b is .None { return .None }
+    .Some(Rgb { r: (r ?? 0u64).to_f64(), g: (g ?? 0u64).to_f64(), b: (b ?? 0u64).to_f64() })
+}
+
+fn parse_hex2(s: str) -> Option<u64> {
+    if s.len() != 2u64 { return .None }
+    let hi: i64 = hex_val(s.byte(0))
+    let lo: i64 = hex_val(s.byte(1))
+    if hi < 0i64 || lo < 0i64 { return .None }
+    .Some((hi * 16i64 + lo).to_u64())
+}
+
+fn hex_val(c: u8) -> i64 {
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8).to_i64() }
+    if c >= 97u8 && c <= 102u8 { return (c - 87u8).to_i64() }
+    if c >= 65u8 && c <= 70u8 { return (c - 55u8).to_i64() }
+    -1i64
+}
+
+pub fn mix_rgb(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    let k: f64 = clampf(t, 0.0, 1.0)
+    Rgb { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k }
+}
+
+pub fn scene_accent_target(base: Rgb, heat: f64, horizon: f64, pressure: f64, pulse: f64, idle: f64) -> Rgb {
+    let h: f64 = clampf(heat, 0.0, 1.0)
+    let ho: f64 = clampf(horizon, 0.0, 1.0)
+    let pr: f64 = clampf(pressure, 0.0, 1.0)
+    let pu: f64 = clampf(pulse, 0.0, 1.0)
+    let total: f64 = h + ho + pr + pu
+    let out: Rgb = Rgb { r: base.r, g: base.g, b: base.b }
+    if total > 0.0001 {
+        let warm: Rgb = Rgb {
+            r: 248.0,
+            g: (165.0 * h + 200.0 * ho + 135.0 * pr + 210.0 * pu) / total,
+            b: (85.0 * h + 115.0 * ho + 70.0 * pr + 135.0 * pu) / total,
+        }
+        let intensity: f64 = 1.0 - (1.0 - h) * (1.0 - ho) * (1.0 - pr) * (1.0 - pu)
+        let k: f64 = clampf(0.18 + 0.50 * intensity, 0.0, 0.72)
+        let mixed: Rgb = mix_rgb(base, warm, k)
+        out.r = mixed.r
+        out.g = mixed.g
+        out.b = mixed.b
+    }
+    let dim: f64 = 1.0 - 0.22 * clampf(idle, 0.0, 1.0)
+    out.r *= dim
+    out.g *= dim
+    out.b *= dim
+    out
+}
+
+fn palette_rgb_text(pal: str, key: str, fallback: str) -> Rgb {
+    let raw: str = json_field(pal, key) ?? fallback
+    match parse_hex_rgb(raw) {
+        .Some(c) => c,
+        .None => parse_hex_rgb(fallback) ?? Rgb { r: 89.0, g: 219.0, b: 125.0 },
+    }
+}
+
+fn apply_theme_accent(accent: Rgb, text_c: Rgb) -> bool needs { std.sys.Process } {
+    let a: str = rgb_hex(accent)
+    let t: str = rgb_hex(text_c)
+    let ah: str = a[1..a.len()]
+    let th: str = t[1..t.len()]
+    let cfg: str = "hl.config({ general = { col = { active_border = { colors = { \"rgba(${ah}ff)\", \"rgba(${th}ff)\" }, angle = 45 } } }, decoration = { shadow = { color = \"rgba(${ah}22)\" } } })"
+    let (ok, _out) = run_proc("hyprctl", ["eval", cfg])
+    ok
+}
+
+pub fn compute_pressure(cpu_c: f64, disk_pct: f64, avail_ratio: f64, batt_pct: f64, batt_discharging: bool, load_ratio: f64) -> Pressure {
+    let p: Pressure = Pressure {}
+    let best: f64 = 0.0
+    if std.f64.is_finite(cpu_c) && cpu_c >= 75.0 {
+        let v: f64 = clampf((cpu_c - 75.0) / 20.0, 0.0, 1.0)
+        if v > best { best = v; p.reason = "cpu ${cpu_c.to_u64()}C" }
+    }
+    if std.f64.is_finite(disk_pct) && disk_pct >= 88.0 {
+        let v: f64 = clampf((disk_pct - 88.0) / 12.0, 0.0, 1.0)
+        if v > best { best = v; p.reason = "disk ${disk_pct.to_u64()}%" }
+    }
+    if std.f64.is_finite(avail_ratio) && avail_ratio <= 0.12 {
+        let v: f64 = clampf((0.12 - avail_ratio) / 0.12, 0.0, 1.0)
+        if v > best { best = v; p.reason = "memory low" }
+    }
+    if batt_discharging && std.f64.is_finite(batt_pct) && batt_pct <= 20.0 {
+        let v: f64 = clampf((20.0 - batt_pct) / 15.0, 0.0, 1.0)
+        if v > best { best = v; p.reason = "battery ${batt_pct.to_u64()}%" }
+    }
+    if std.f64.is_finite(load_ratio) && load_ratio >= 0.95 {
+        let v: f64 = clampf((load_ratio - 0.95) / 0.75, 0.0, 1.0)
+        if v > best { best = v; p.reason = "load high" }
+    }
+    p.value = best
+    p
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+}
+
+fn eprint(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+fn root_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("BSCENE_DIR") {
+        .Some(v) if v.len() > 0u64 => v,
+        _ => "${home_dir()}/.cache/bscene",
+    }
+}
+
+fn agenda_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("BSCENE_AGENDA") {
+        .Some(v) if v.len() > 0u64 => v,
+        _ => "${home_dir()}/.config/bscene/agenda",
+    }
+}
+
+fn env_f64(name: str) -> Option<f64> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => parse_f64_opt(v),
+        .None => .None,
+    }
+}
+
+fn idle_start_secs() -> f64 needs { std.sys.Env } {
+    let v: f64 = env_f64("BSCENE_IDLE_SECS") ?? DEFAULT_IDLE_START.to_f64()
+    if v < 1.0 { 1.0 } else { v }
+}
+
+fn idle_full_secs() -> f64 needs { std.sys.Env } {
+    let v: f64 = env_f64("BSCENE_IDLE_FULL_SECS") ?? DEFAULT_IDLE_FULL.to_f64()
+    let start: f64 = idle_start_secs()
+    if v <= start { start + 1.0 } else { v }
+}
+
+fn read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn ensure_dir(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn write_atomic_text(path: str, text: str) needs { std.sys.Fs } {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let _ = try { std.sys.Fs.write_atomic(path, b.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn now_ms() -> u64 {
+    std.perf.now_ns() / 1_000_000u64
+}
+
+fn run_proc(program: str, args: [str]) -> (bool, str) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try { .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { e => .Err(e) }
+    let child: std.sys.IoChild = match child_res { .Ok(c) => c, .Err(_) => return (false, "") }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let errb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let io_res: Result<(), std.sys.IoError> = try {
+        child.close_stdin()
+        loop {
+            let n: u64 = child.read_stdout_some(mut out)?
+            if n == 0u64 { break }
+        }
+        loop {
+            let n: u64 = child.read_stderr_some(mut errb)?
+            if n == 0u64 { break }
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    match io_res {
+        .Ok(()) => (),
+        .Err(_) => { std.sys.IoChild.abort(move child); return (false, "") },
+    }
+    let code_ok: bool = match try { std.sys.IoChild.close_exit(move child)? } catch { std.sys.IoError { .. } => std.sys.Exit.Unknown } {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+    (code_ok, std.text.from_utf8_lossy(out.view_of()))
+}
+
+fn now_minutes() -> u64 needs { std.sys.Clock } {
+    let now: std.time.Timestamp = std.sys.Clock.wall()
+    let dt_opt: Option<std.time.DateTime> = try { .Some(std.time.local(now)?) } catch { std.sys.IoError { .. } => .None }
+    match dt_opt {
+        .Some(dt) => {
+            let h: u64 = parse_u64_opt(std.time.format_civil(dt, "%H")) ?? 0u64
+            let m: u64 = parse_u64_opt(std.time.format_civil(dt, "%M")) ?? 0u64
+            h * 60u64 + m
+        },
+        .None => 0u64,
+    }
+}
+
+fn tail_str(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 1u64
+    while i < words.len() {
+        out.push(words[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+fn join_words(words: [str], from: u64) -> str {
+    let out: str = ""
+    let i: u64 = from
+    while i < words.len() {
+        if out.len() > 0u64 { out.push(" ") }
+        out.push(words[i])
+        i += 1u64
+    }
+    out
+}
+
+fn read_cpu_temp() -> Option<f64> needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/sys/class/hwmon")? } catch { std.sys.IoError { .. } => [] }
+    let best: Option<f64> = .None
+    for e in entries {
+        let base: str = "/sys/class/hwmon/${e.name}"
+        let name: str = read_opt_text("${base}/name") ?? ""
+        let raw: str = read_opt_text("${base}/temp1_input") ?? ""
+        if raw.len() == 0u64 { continue }
+        let milli: f64 = parse_f64_opt(raw) ?? 0.0
+        if milli <= 0.0 { continue }
+        let c: f64 = milli / 1000.0
+        let n: str = name.trim()
+        if n == "k10temp" || n == "coretemp" { best = .Some(c) }
+        else if best is .None { best = .Some(c) }
+    }
+    best
+}
+
+fn read_battery() -> (bool, f64, bool) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/sys/class/power_supply")? } catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        if !e.name.starts_with("BAT") { continue }
+        let base: str = "/sys/class/power_supply/${e.name}"
+        let cap: Option<f64> = parse_f64_opt(read_opt_text("${base}/capacity") ?? "")
+        if cap is .None { continue }
+        let status: str = read_opt_text("${base}/status") ?? ""
+        let discharging: bool = status.contains("Discharging")
+        return (true, cap ?? 100.0, discharging)
+    }
+    (false, 100.0, false)
+}
+
+fn read_disk_pct() -> f64 needs { std.sys.Process } {
+    let (ok, out) = run_proc("df", ["-Pk", "/home"])
+    if !ok { return 0.0 }
+    let lines: Vec<str> = out.lines()
+    if lines.len() < 2u64 { return 0.0 }
+    let cols: Vec<str> = lines[1].split(" ")
+    let cols2: Vec<str> = []
+    for c in cols {
+        let t: str = c.trim()
+        if t.len() > 0u64 { cols2.push(t.clone()) }
+    }
+    if cols2.len() < 5u64 { return 0.0 }
+    let pct_s: str = cols2[4]
+    if !pct_s.ends_with("%") { return 0.0 }
+    let num: str = pct_s[0..pct_s.len() - 1u64]
+    parse_f64_opt(num) ?? 0.0
+}
+
+fn read_mem_available_ratio() -> f64 needs { std.sys.Fs } {
+    let text: str = read_opt_text("/proc/meminfo") ?? ""
+    let total: f64 = 0.0
+    let avail: f64 = 0.0
+    for line in text.lines() {
+        if line.starts_with("MemTotal:") {
+            let cols: Vec<str> = line.split(" ")
+            let vals: Vec<str> = []
+            for c in cols {
+                let t: str = c.trim()
+                if t.len() > 0u64 { vals.push(t.clone()) }
+            }
+            if vals.len() >= 2u64 { total = parse_f64_opt(vals[1]) ?? 0.0 }
+        } else if line.starts_with("MemAvailable:") {
+            let cols: Vec<str> = line.split(" ")
+            let vals: Vec<str> = []
+            for c in cols {
+                let t: str = c.trim()
+                if t.len() > 0u64 { vals.push(t.clone()) }
+            }
+            if vals.len() >= 2u64 { avail = parse_f64_opt(vals[1]) ?? 0.0 }
+        }
+    }
+    if total <= 0.0 { return 1.0 }
+    clampf(avail / total, 0.0, 1.0)
+}
+
+fn read_load_ratio() -> f64 needs { std.sys.Fs } {
+    let load_text: str = read_opt_text("/proc/loadavg") ?? ""
+    let load_first: str = load_text.split(" ")[0]
+    let load: f64 = parse_f64_opt(load_first) ?? 0.0
+    let cpu_text: str = read_opt_text("/proc/cpuinfo") ?? ""
+    let cores: u64 = 0u64
+    for line in cpu_text.lines() {
+        if line.starts_with("processor") { cores += 1u64 }
+    }
+    if cores == 0u64 { cores = 1u64 }
+    load / cores.to_f64()
+}
+
+fn read_pressure() -> Pressure needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    match env_f64("BSCENE_SIM_PRESSURE") {
+        .Some(v) => {
+            let p: Pressure = Pressure { value: clampf(v, 0.0, 1.0), reason: "simulated" }
+            return p
+        },
+        .None => (),
+    }
+    let cpu: f64 = read_cpu_temp() ?? 0.0
+    let (has_batt, batt_pct, batt_dis): (bool, f64, bool) = read_battery()
+    let disk: f64 = read_disk_pct()
+    let avail: f64 = read_mem_available_ratio()
+    let load: f64 = read_load_ratio()
+    let p: Pressure = compute_pressure(cpu, disk, avail, batt_pct, has_batt && batt_dis, load)
+    p
+}
+
+fn cursor_pos() -> str needs { std.sys.Process } {
+    let (ok, out) = run_proc("hyprctl", ["cursorpos"])
+    if !ok { return "" }
+    out.trim().clone()
+}
+
+fn list_tasks(dir: str) -> Vec<TaskInfo> needs { std.sys.Fs } {
+    let out: Vec<TaskInfo> = []
+    let tasks_dir: str = "${dir}/tasks"
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(tasks_dir)? } catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        if !e.name.ends_with(".task") { continue }
+        match read_opt_text("${tasks_dir}/${e.name}") {
+            .Some(text) => match parse_task_text(text) {
+                .Some(t) => out.push(t),
+                .None => (),
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+fn tasks_sig(tasks: [TaskInfo]) -> str {
+    let out: str = ""
+    for t in tasks {
+        if !t.ended {
+            out.push(t.name.trim())
+            out.push("|")
+        }
+    }
+    out
+}
+
+pub fn quiet_cues_for(context: str, meeting: bool, idle: f64) -> bool {
+    let c: str = std.text.lower(context.trim())
+    if c == "deep-work" || c == "deepwork" || c == "gaming" || c == "night" { return true }
+    if meeting { return true }
+    if idle >= 0.5 { return true }
+    false
+}
+
+pub fn maintenance_advice(reason: str) -> str {
+    let r: str = std.text.lower(reason.trim())
+    if r.starts_with("disk") { return "prune caches" }
+    if r.starts_with("memory") { return "close a large app" }
+    if r.starts_with("cpu") || r.starts_with("load") { return "let the machine cool" }
+    if r.starts_with("battery") { return "plug in soon" }
+    ""
+}
+
+fn state_text(context: str, mood: str, tempo: f64, heat: TaskHeat, horizon: Horizon, pressure: Pressure, idle: f64, win: WindowInfo) -> str {
+    let out: str = "context=${context}\n"
+    out.push("mood=${mood}\n")
+    out.push("tempo=${fnum(tempo)}\n")
+    out.push("heat=${fnum(heat.heat)}\n")
+    out.push("tasks=${heat.count}\n")
+    out.push("task_title=${sanitize_text(heat.title, 80u64)}\n")
+    out.push("horizon=${fnum(horizon.value)}\n")
+    out.push("horizon_title=${sanitize_text(horizon.title, 80u64)}\n")
+    out.push("meeting=${if horizon.active { 1u64 } else { 0u64 }}\n")
+    out.push("pressure=${fnum(pressure.value)}\n")
+    out.push("pressure_reason=${sanitize_text(pressure.reason, 60u64)}\n")
+    out.push("idle=${fnum(idle)}\n")
+    out.push("win_present=${if win.present { 1u64 } else { 0u64 }}\n")
+    out.push("win_x=${win.x}\n")
+    out.push("win_y=${win.y}\n")
+    out.push("win_w=${win.w}\n")
+    out.push("win_h=${win.h}\n")
+    out.push("win_fullscreen=${win.fullscreen}\n")
+    out.push("win_class=${sanitize_text(win.class, 60u64)}\n")
+    out.push("win_title=${sanitize_text(win.title, 80u64)}\n")
+    let quiet: bool = quiet_cues_for(context, horizon.active, idle)
+    out.push("quiet_cues=${if quiet { 1u64 } else { 0u64 }}\n")
+    out.push("advice=${sanitize_text(maintenance_advice(pressure.reason), 60u64)}\n")
+    out
+}
+
+struct DaemonState {
+    last_cursor: str = ""
+    have_cursor: bool = false
+    last_activity_ms: u64 = 0u64
+    last_task_sig: str = ""
+    last_win_sig: str = ""
+    last_comp_seq: u64 = 0u64
+    pressure: Pressure = Pressure {}
+    tick: u64 = 0u64
+    accent: Rgb = Rgb {}
+    accent_init: bool = false
+    last_theme_hex: str = ""
+    pulse: f64 = 0.0
+    pulse_at_ms: u64 = 0u64
+    palette_text: str = ""
+    palette_ok: bool = false
+    base_accent: Rgb = Rgb {}
+    base_fg: Rgb = Rgb {}
+    last_state_text: str = ""
+}
+
+fn cmd_daemon(words: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio,
+} {
+    let seconds: u64 = 0u64
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "--seconds" {
+            i += 1u64
+            if i >= words.len() { eprint("bscene: --seconds needs a number"); return 2u8 }
+            seconds = parse_u64_opt(words[i]) ?? 0u64
+        } else {
+            eprint("bscene: unknown daemon option '${a}'")
+            return 2u8
+        }
+        i += 1u64
+    }
+    let dir: str = root_dir()
+    ensure_dir(dir)
+    ensure_dir("${dir}/tasks")
+    let start_ms: u64 = now_ms()
+    let start_ns: u64 = std.perf.now_ns()
+    let st: DaemonState = DaemonState { last_activity_ms: start_ms }
+    let attunement_path: str = "${home_dir()}/.config/theme/attunement.json"
+    let agenda: str = agenda_path()
+    let idle_start: f64 = idle_start_secs()
+    let idle_full: f64 = idle_full_secs()
+    let running: bool = true
+    while running {
+        let now: u64 = now_ms()
+        let att: str = read_opt_text(attunement_path) ?? ""
+        let context: str = json_field(att, "context") ?? "general"
+        let mood: str = json_field(att, "mood") ?? "auto"
+        let tasks: Vec<TaskInfo> = list_tasks(dir)
+        let heat: TaskHeat = task_heat(tasks.view_of(), now)
+        let sig: str = tasks_sig(tasks.view_of())
+        if sig != st.last_task_sig {
+            st.last_task_sig = sig
+            st.last_activity_ms = now
+        }
+        let agenda_text: str = read_opt_text(agenda) ?? ""
+        let events: Vec<AgendaEvent> = parse_agenda(agenda_text)
+        let now_min: u64 = now_minutes()
+        let horizon: Horizon = horizon_for(events.view_of(), now_min)
+        if st.tick % 30u64 == 0u64 {
+            st.pressure = read_pressure()
+        }
+        if !st.have_cursor || st.tick % 2u64 == 0u64 {
+            let cursor: str = cursor_pos()
+            if !st.have_cursor || cursor != st.last_cursor {
+                st.have_cursor = true
+                st.last_cursor = cursor
+                st.last_activity_ms = now
+            }
+        }
+        let (win_ok, win_json) = run_proc("hyprctl", ["-j", "activewindow"])
+        let win: WindowInfo = if win_ok { parse_active_window(win_json) } else { WindowInfo {} }
+        let win_sig: str = "${win.class}|${win.title}|${win.x},${win.y},${win.w},${win.h},${win.fullscreen}"
+        if win_sig != st.last_win_sig {
+            st.last_win_sig = win_sig
+            st.last_activity_ms = now
+        }
+        match read_opt_text("${dir}/completion") {
+            .Some(text) => {
+                let seq: u64 = value_u64(text, "seq") ?? 0u64
+                if seq > 0u64 && seq != st.last_comp_seq {
+                    st.last_comp_seq = seq
+                    let ok: bool = (value_u64(text, "ok") ?? 1u64) != 0u64
+                    let strength: f64 = if ok { 0.72 } else { 0.95 }
+                    let pulse: str = "seq=${seq}\nstrength=${fnum(strength)}\nkind=${if ok { "ok" } else { "fail" }}\n"
+                    write_atomic_text("${dir}/pulse", pulse)
+                    st.pulse = strength
+                    st.pulse_at_ms = now
+                    st.last_activity_ms = now
+                }
+            },
+            .None => (),
+        }
+        let idle_secs: f64 = if now > st.last_activity_ms { (now - st.last_activity_ms).to_f64() / 1000.0 } else { 0.0 }
+        let idle: f64 = idle_factor(idle_secs, idle_start, idle_full)
+        let tempo: f64 = context_tempo(context, mood, heat.heat, idle)
+        let pulse_now: f64 = if st.pulse > 0.0 {
+            let elapsed: f64 = if now > st.pulse_at_ms { (now - st.pulse_at_ms).to_f64() / 1000.0 } else { 0.0 }
+            if elapsed >= 1.5 { st.pulse = 0.0; 0.0 } else { st.pulse * std.f64.exp(-elapsed * 1.9) }
+        } else { 0.0 }
+        let pal_text: str = read_opt_text("${home_dir()}/.config/theme/palette.json") ?? ""
+        let pal_changed: bool = st.palette_ok && pal_text != st.palette_text
+        if !st.palette_ok || pal_text != st.palette_text {
+            st.palette_text = pal_text.clone()
+            st.base_accent = palette_rgb_text(pal_text, "accent", "#59db7d")
+            st.base_fg = palette_rgb_text(pal_text, "fg", "#f1ecfb")
+            st.palette_ok = true
+        }
+        let base_accent: Rgb = st.base_accent
+        let base_fg: Rgb = st.base_fg
+        let target: Rgb = scene_accent_target(base_accent, heat.heat, horizon.value, st.pressure.value, pulse_now, idle)
+        if !st.accent_init {
+            st.accent = target
+            st.accent_init = true
+        } else {
+            let step: f64 = 0.20
+            st.accent.r += (target.r - st.accent.r) * step
+            st.accent.g += (target.g - st.accent.g) * step
+            st.accent.b += (target.b - st.accent.b) * step
+        }
+        let accent_hex: str = rgb_hex(st.accent)
+        let accent_text: Rgb = mix_rgb(st.accent, base_fg, 0.30)
+        if accent_hex != st.last_theme_hex || pal_changed {
+            let _ = apply_theme_accent(st.accent, accent_text)
+            write_atomic_text("${dir}/accent", "${accent_hex}\n")
+            st.last_theme_hex = accent_hex
+        }
+        let state: str = state_text(context, mood, tempo, heat, horizon, st.pressure, idle, win)
+        if state != st.last_state_text {
+            write_atomic_text("${dir}/state", state)
+            st.last_state_text = state
+        }
+        st.tick += 1u64
+        if seconds > 0u64 {
+            let elapsed: u64 = std.perf.now_ns() - start_ns
+            if elapsed >= seconds * 1_000_000_000u64 {
+                running = false
+                break
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(1_000_000_000u64))
+    }
+    0u8
+}
+
+fn cmd_task(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if words.len() == 0u64 {
+        eprint("bscene: usage: bscene task begin|end|list ...")
+        return 2u8
+    }
+    let sub: str = words[0]
+    let dir: str = root_dir()
+    ensure_dir("${dir}/tasks")
+    if sub == "begin" {
+        let start_at: u64 = if words.len() > 1u64 && words[1] == "--" { 2u64 } else { 1u64 }
+        let name: str = sanitize_text(join_words(words, start_at), 80u64)
+        if name.len() == 0u64 { eprint("bscene: task begin needs a name"); return 2u8 }
+        let path: str = "${dir}/tasks/${hash_hex(name)}.task"
+        let text: str = "name=${name}\nstarted=${now_ms()}\nended=0\n"
+        write_atomic_text(path, text)
+        return 0u8
+    }
+    if sub == "end" {
+        let ok: bool = true
+        let i: u64 = 1u64
+        while i < words.len() {
+            let a: str = words[i]
+            if a == "--fail" { ok = false; i += 1u64 }
+            else if a == "--code" {
+                i += 1u64
+                if i >= words.len() { eprint("bscene: --code needs a number"); return 2u8 }
+                let code: u64 = parse_u64_opt(words[i]) ?? 0u64
+                if code != 0u64 { ok = false }
+                i += 1u64
+            } else if a == "--" { i += 1u64; break }
+            else { break }
+        }
+        let name: str = sanitize_text(join_words(words, i), 80u64)
+        if name.len() == 0u64 { eprint("bscene: task end needs a name"); return 2u8 }
+        let path: str = "${dir}/tasks/${hash_hex(name)}.task"
+        let started: u64 = match read_opt_text(path) {
+            .Some(t) => value_u64(t, "started") ?? now_ms(),
+            .None => now_ms(),
+        }
+        write_atomic_text(path, "name=${name}\nstarted=${started}\nended=1\n")
+        let seq: u64 = std.perf.now_ns()
+        let completion: str = "seq=${seq}\nok=${if ok { 1u64 } else { 0u64 }}\nname=${name}\n"
+        write_atomic_text("${dir}/completion", completion)
+        return 0u8
+    }
+    if sub == "list" {
+        let tasks: Vec<TaskInfo> = list_tasks(dir)
+        let out: str = ""
+        if tasks.len() == 0u64 { return write_stdout("no tasks recorded\n") }
+        for t in tasks {
+            let state: str = if t.ended { "ended" } else { "running" }
+            out.push("${state} ${t.name} started=${t.started_ms}\n")
+        }
+        return write_stdout(out)
+    }
+    eprint("bscene: unknown task command '${sub}'")
+    2u8
+}
+
+fn cmd_status() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let dir: str = root_dir()
+    let text: str = read_opt_text("${dir}/state") ?? ""
+    if text.len() == 0u64 {
+        eprint("bscene: no scene state yet (is bscene daemon running?)")
+        return 1u8
+    }
+    let out: str = "SCENE\n"
+    out.push("  context   ${value_after(text, "context") ?? ""} / ${value_after(text, "mood") ?? ""}\n")
+    out.push("  tempo     ${value_after(text, "tempo") ?? "0"}   (wallpaper flow speed)\n")
+    let tasks: str = value_after(text, "tasks") ?? "0"
+    let ttitle: str = value_after(text, "task_title") ?? ""
+    out.push("  heat      ${value_after(text, "heat") ?? "0"}   (${tasks} running${if ttitle.len() > 0u64 { " · ${ttitle}" } else { "" }})\n")
+    let htitle: str = value_after(text, "horizon_title") ?? ""
+    let meeting: str = value_after(text, "meeting") ?? "0"
+    out.push("  horizon   ${value_after(text, "horizon") ?? "0"}   (${if meeting == "1" { "in event · " } else { "next · " }}${htitle})\n")
+    out.push("  pressure  ${value_after(text, "pressure") ?? "0"}   (${value_after(text, "pressure_reason") ?? "none"})\n")
+    out.push("  idle      ${value_after(text, "idle") ?? "0"}   (0 = active, 1 = asleep)\n")
+    let advice: str = value_after(text, "advice") ?? ""
+    if advice.len() > 0u64 { out.push("  advice    ${advice}\n") }
+    let quiet: str = value_after(text, "quiet_cues") ?? "0"
+    if quiet == "1" { out.push("  sound     quiet cues on (deep work / gaming / night / idle / meeting)\n") }
+    write_stdout(out)
+}
+
+fn cmd_map() -> u8 needs { std.sys.Stdio } {
+    let text: str = "SCENE MAP\n"
+    text.push("  tempo     deep-work slow, build brisk, listening soft, gaming/night dim, idle asleep\n")
+    text.push("  heat      warm kiln in the wallpaper while a task runs; grows with duration, resolves on completion\n")
+    text.push("  horizon   warm line at the bottom that rises as the next agenda event gets within 15 minutes\n")
+    text.push("  pressure  amber tension from cpu >= 75C, disk >= 88%, memory <= 12% free, battery <= 20% discharging, load >= 95%\n")
+    text.push("  idle      pointer/focus quiet for 4 min starts slowing; 10 min sleeps (configurable)\n")
+    text.push("  pulse     task completion ring: success 0.72, failure 0.95\n")
+    write_stdout(text)
+}
+
+fn cmd_agenda() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let text: str = read_opt_text(agenda_path()) ?? ""
+    let events: Vec<AgendaEvent> = parse_agenda(text)
+    let now_min: u64 = now_minutes()
+    let h: Horizon = horizon_for(events.view_of(), now_min)
+    let out: str = "AGENDA · now ${now_min / 60u64}:${now_min % 60u64}\n"
+    if events.len() == 0u64 { out.push("  (empty · ${agenda_path()})\n") }
+    for e in events {
+        out.push("  ${e.start_min / 60u64}:${e.start_min % 60u64}-${e.end_min / 60u64}:${e.end_min % 60u64}  ${e.title}\n")
+    }
+    out.push("  horizon ${fnum(h.value)} · ${h.title}\n")
+    write_stdout(out)
+}
+
+fn cmd_paths() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    write_stdout("cache=${root_dir()}\nagenda=${agenda_path()}\n")
+}
+
+fn run(words: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process,
+} {
+    if words.len() == 0u64 { return write_stdout(HELP) }
+    let cmd: str = words[0]
+    if cmd == "-h" || cmd == "--help" || cmd == "help" { return write_stdout(HELP) }
+    if cmd == "-v" || cmd == "--version" { return write_stdout("${VERSION}\n") }
+    if cmd == "daemon" {
+        let rest: Vec<str> = tail_str_vec(words)
+        return cmd_daemon(rest.view_of())
+    }
+    if cmd == "status" { return cmd_status() }
+    if cmd == "map" { return cmd_map() }
+    if cmd == "task" {
+        let rest: Vec<str> = tail_str_vec(words)
+        return cmd_task(rest.view_of())
+    }
+    if cmd == "agenda" { return cmd_agenda() }
+    if cmd == "paths" { return cmd_paths() }
+    eprint("bscene: unknown command '${cmd}' (try 'bscene --help')")
+    2u8
+}
+
+fn tail_str_vec(words: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 1u64
+    while i < words.len() {
+        out.push(words[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess,
+        std.sys.Clock.Live,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let words: Vec<str> = std.os.args()
+        run(words.view_of())
+    }
+}

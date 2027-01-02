@@ -1,0 +1,591 @@
+namespace bwall
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bwall ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bwall ${VERSION_TRIPLE} — reactive layer-shell wallpaper (Ink Field + Dungeon Cathedral)
+
+usage: bwall
+       bwall --print
+       bwall -h | --version
+
+The surface reads ~/.config/theme/palette.json and ~/.config/theme/attunement.json
+and animates continuously on the GPU, synced to the compositor's frame clock.
+Rendering runs in a 1024px-wide framebuffer and is upscaled, so the cost stays
+small. Ink Field looks are soft-focus DreamPeace scenes (Tryptophan, Space
+Oyster, Snow Day, Sky Gods, Pond Skimmer, Dawn Shifter, Beautiful Day) chosen
+from context, mood and album; the dungeon palette renders the reactive
+cathedral layer.
+"
+
+priv extern service InkShim {
+    fn create() -> Option<std.ffi.MutPtr<u8>> = "bw_create";
+    fn set_state(handle: std.ffi.MutPtr<u8>, bg: u32, bg_dim: u32, surface: u32, accent: u32, accent_text: u32, energy: f32, pulse: f32, seed: f32) = "bw_set_state";
+    fn set_media(handle: std.ffi.MutPtr<u8>, active: i32, color: u32) = "bw_set_media";
+    fn set_look(handle: std.ffi.MutPtr<u8>, look: i32) = "bw_set_look";
+    fn set_workspace(handle: std.ffi.MutPtr<u8>, workspace: f32) = "bw_set_workspace";
+    fn set_weather(handle: std.ffi.MutPtr<u8>, weather: i32) = "bw_set_weather";
+    fn pulse(handle: std.ffi.MutPtr<u8>, strength: f32) = "bw_pulse";
+    fn set_perimeter(handle: std.ffi.MutPtr<u8>, level: f32) = "bw_set_perimeter";
+    fn set_scene(handle: std.ffi.MutPtr<u8>, tempo: f32, heat: f32, horizon: f32, pressure: f32, idle: f32) = "bw_set_scene";
+    fn set_cathedral(handle: std.ffi.MutPtr<u8>, context: i32, low_battery: i32, blood_moon: f32, fx: f32) = "bw_set_cathedral";
+    fn set_window(handle: std.ffi.MutPtr<u8>, present: i32, x: f32, y: f32, w: f32, h: f32) = "bw_set_window";
+    fn set_sleep(handle: std.ffi.MutPtr<u8>, sleeping: i32) = "bw_set_sleep";
+    fn set_suspended(handle: std.ffi.MutPtr<u8>, suspended: i32) = "bw_set_suspended";
+    fn set_frozen(handle: std.ffi.MutPtr<u8>, frozen: i32) = "bw_set_frozen";
+    fn pump(handle: std.ffi.MutPtr<u8>) -> i32 = "bw_pump";
+    fn destroy(handle: std.ffi.MutPtr<u8>) = "bw_destroy";
+}
+
+@derive(Copy)
+pub struct FieldState {
+    pub bg: u32 = 0x0a0909u32
+    pub bg_dim: u32 = 0x120d0eu32
+    pub surface: u32 = 0x191012u32
+    pub accent: u32 = 0xdc1f3au32
+    pub accent_text: u32 = 0xff5e70u32
+    pub energy: f32 = 0.30f32
+    pub pulse: f32 = 0.30f32
+    pub seed: f32 = 17.0f32
+    pub media_active: bool = false
+    pub media_color: u32 = 0u32
+    pub look: i32 = 0i32
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+}
+
+fn eprint(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+fn read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn hex_digit(c: u8) -> i32 {
+    if c >= 48u8 && c <= 57u8 { (c - 48u8).to_i32() }
+    else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_i32() }
+    else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_i32() }
+    else { -1i32 }
+}
+
+fn hex_byte(s: str, at: u64) -> i32 {
+    let hi: i32 = hex_digit(s.byte(at))
+    let lo: i32 = hex_digit(s.byte(at + 1u64))
+    if hi < 0i32 || lo < 0i32 { -1i32 } else { hi * 16i32 + lo }
+}
+
+pub fn parse_hex(text: str, fallback: u32) -> u32 {
+    let s: str = text.trim()
+    if s.len() != 7u64 || s.byte(0) != 35u8 { return fallback }
+    let r: i32 = hex_byte(s, 1u64)
+    let g: i32 = hex_byte(s, 3u64)
+    let b: i32 = hex_byte(s, 5u64)
+    if r < 0i32 || g < 0i32 || b < 0i32 { return fallback }
+    (r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()
+}
+
+fn opt_str_field(text: str, key: str) -> Option<str> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn opt_f64_field(text: str, key: str) -> Option<f64> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_f64(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn opt_bool_field(text: str, key: str) -> Option<bool> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_bool(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn clampf(v: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(v) { lo } else if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn parse_palette(text: str) -> FieldState {
+    let st: FieldState = FieldState {}
+    st.bg = parse_hex(opt_str_field(text, "bg") ?? "", st.bg)
+    st.bg_dim = parse_hex(opt_str_field(text, "bg_dim") ?? "", st.bg_dim)
+    st.surface = parse_hex(opt_str_field(text, "surface") ?? "", st.surface)
+    st.accent = parse_hex(opt_str_field(text, "accent") ?? "", st.accent)
+    st.accent_text = parse_hex(opt_str_field(text, "accent_text") ?? "", st.accent_text)
+    st
+}
+
+fn lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn contains_ci(hay: str, needle: str) -> bool {
+    let nl: u64 = needle.len()
+    if nl == 0u64 { return true }
+    if nl > hay.len() { return false }
+    let lim: u64 = hay.len() - nl
+    let i: u64 = 0u64
+    while i <= lim {
+        let j: u64 = 0u64
+        while j < nl && lower_byte(hay.byte(i + j)) == lower_byte(needle.byte(j)) { j += 1u64 }
+        if j == nl { return true }
+        i += 1u64
+    }
+    false
+}
+
+pub fn look_name(look: i32) -> str {
+    if look == 1i32 { return "tryptophan" }
+    if look == 2i32 { return "space-oyster" }
+    if look == 3i32 { return "snow-day" }
+    if look == 4i32 { return "sky-gods" }
+    if look == 5i32 { return "pond-skimmer" }
+    if look == 6i32 { return "dawn-shifter" }
+    if look == 7i32 { return "beautiful-day" }
+    if look == 8i32 { return "dungeon" }
+    "theme"
+}
+
+pub fn is_dreampeace_artist(artist: str) -> bool {
+    contains_ci(artist, "dreampeace") || contains_ci(artist, "dream peace")
+}
+
+pub fn album_look(album: str) -> i32 {
+    if contains_ci(album, "tryptophan") { 1i32 }
+    else if contains_ci(album, "space oyster") { 2i32 }
+    else if contains_ci(album, "harmonic dharma") { 2i32 }
+    else if contains_ci(album, "snow day") { 3i32 }
+    else if contains_ci(album, "sky gods") { 4i32 }
+    else if contains_ci(album, "pond skimmer") { 5i32 }
+    else if contains_ci(album, "dawn shifter") { 6i32 }
+    else if contains_ci(album, "beautiful day") { 7i32 }
+    else { 0i32 }
+}
+
+pub fn context_look(context: str, mood: str) -> i32 {
+    if mood == "low" { return 1i32 }
+    if mood == "calm" { return 2i32 }
+    if context == "night" || context == "idle" { return 6i32 }
+    if context == "deep-work" { return 3i32 }
+    if context == "build" { return 4i32 }
+    if context == "listening" { return 1i32 }
+    if context == "gaming" { return 7i32 }
+    if mood == "lit" { return 7i32 }
+    5i32
+}
+
+pub struct LookQuery {
+    pub artist: str = ""
+    pub album: str = ""
+    pub context: str = ""
+    pub mood: str = ""
+}
+
+pub fn dream_look(q: LookQuery) -> i32 {
+    if is_dreampeace_artist(q.artist) {
+        let al: i32 = album_look(q.album)
+        if al > 0i32 { return al }
+        return 1i32
+    }
+    context_look(q.context, q.mood)
+}
+
+pub fn apply_attunement(mut st: FieldState, text: str) -> FieldState {
+    let enabled: bool = opt_bool_field(text, "enabled") ?? true
+    if !enabled {
+        st.energy = 0.30f32
+        st.pulse = 0.25f32
+        st.seed = 17.0f32
+        st.media_active = false
+        st.media_color = 0u32
+        st.look = 0i32
+        return st
+    }
+    st.energy = clampf(opt_f64_field(text, "energy") ?? 0.30, 0.0, 1.0).to_f32()
+    st.pulse = clampf(opt_f64_field(text, "pulse") ?? 0.30, 0.0, 1.0).to_f32()
+    st.seed = clampf(opt_f64_field(text, "seed") ?? 17.0, 0.0, 1000000.0).to_f32()
+    let media_on: bool = opt_bool_field(text, "media_active") ?? false
+    let media_hex: str = opt_str_field(text, "media_color") ?? ""
+    st.media_active = media_on && media_hex.len() > 0u64
+    st.media_color = if st.media_active { parse_hex(media_hex, st.accent) } else { 0u32 }
+    let context: str = opt_str_field(text, "context") ?? "general"
+    let mood: str = opt_str_field(text, "mood") ?? "auto"
+    let artist: str = opt_str_field(text, "media_artist") ?? ""
+    let album: str = opt_str_field(text, "media_album") ?? ""
+    st.look = dream_look(LookQuery { artist: artist, album: album, context: context, mood: mood })
+    st
+}
+
+pub fn is_dungeon_palette(text: str) -> bool {
+    (opt_str_field(text, "name") ?? "") == "dungeon"
+}
+
+fn read_state() -> FieldState needs { std.sys.Fs, std.sys.Env } {
+    let theme: str = "${home_dir()}/.config/theme"
+    let pal: str = read_opt_text("${theme}/palette.json") ?? ""
+    let st: FieldState = parse_palette(pal)
+    let at: Option<str> = read_opt_text("${theme}/attunement.json")
+    match at {
+        .Some(text) => st = apply_attunement(mut st, text),
+        .None => (),
+    }
+    if is_dungeon_palette(pal) { st.look = 8i32 }
+    st
+}
+
+fn send_state(handle: std.ffi.MutPtr<u8>, st: FieldState) needs { InkShim } {
+    InkShim.set_state(handle, st.bg, st.bg_dim, st.surface, st.accent, st.accent_text, st.energy, st.pulse, st.seed)
+    InkShim.set_media(handle, if st.media_active { 1i32 } else { 0i32 }, st.media_color)
+    InkShim.set_look(handle, st.look)
+}
+
+fn read_workspace() -> f32 needs { std.sys.Fs, std.sys.Env } {
+    let text: str = read_opt_text("${scene_dir()}/workspace") ?? ""
+    let ws: f32 = parse_scene_f32(text, "workspace", 1.0f32)
+    let norm: f32 = (ws - 1.0f32) / 9.0f32
+    if norm < 0.0f32 { 0.0f32 } else if norm > 1.0f32 { 1.0f32 } else { norm }
+}
+
+fn read_weather() -> i32 needs { std.sys.Fs, std.sys.Env } {
+    let text: str = read_opt_text("${scene_dir()}/weather") ?? ""
+    let w: f32 = parse_scene_f32(text, "weather", 1.0f32)
+    if w < 0.0f32 { 0i32 } else if w > 10.0f32 { 10i32 } else { w.to_i32() }
+}
+
+fn motion_path() -> str needs { std.sys.Env } {
+    "${home_dir()}/.config/theme/reduced-motion"
+}
+
+pub fn parse_motion_flag(text: str) -> bool {
+    let t: str = text.trim()
+    t == "on" || t == "1" || t == "true"
+}
+
+fn reduced_motion() -> bool needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text(motion_path()) {
+        .Some(text) => parse_motion_flag(text),
+        .None => false,
+    }
+}
+
+fn perimeter_dir() -> str needs { std.sys.Env } {
+    "${home_dir()}/.cache/bperimeter"
+}
+
+fn scene_dir() -> str needs { std.sys.Env } {
+    "${home_dir()}/.cache/bscene"
+}
+
+pub fn parse_scene_f32(text: str, key: str, fallback: f32) -> f32 {
+    let pat: str = "${key}="
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return fallback }
+    let start: u64 = pos + pat.len()
+    let n: u64 = text.len()
+    let end: u64 = start
+    while end < n {
+        let b: u8 = text.byte(end)
+        if (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 45u8 || b == 101u8 || b == 69u8 || b == 43u8 { end += 1u64 } else { break }
+    }
+    if end == start { return fallback }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(text[start..end])?) } catch { std.Malformed { .. } => .None }
+    match parsed {
+        .Some(v) => if std.f64.is_finite(v) { v.to_f32() } else { fallback },
+        .None => fallback,
+    }
+}
+
+pub fn parse_scene_str(text: str, key: str) -> str {
+    let pat: str = "${key}="
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return "" }
+    let start: u64 = pos + pat.len()
+    let n: u64 = text.len()
+    let end: u64 = start
+    while end < n {
+        let b: u8 = text.byte(end)
+        if b == 10u8 || b == 13u8 { break }
+        end += 1u64
+    }
+    text[start..end].trim().clone()
+}
+
+pub fn context_code(ctx: str) -> i32 {
+    if ctx == "deep-work" { 1i32 }
+    else if ctx == "gaming" { 2i32 }
+    else if ctx == "listening" { 3i32 }
+    else if ctx == "build" { 4i32 }
+    else { 0i32 }
+}
+
+pub fn profile_fx(text: str) -> f32 {
+    let t: str = text.trim()
+    if t == "calm" { 0.35f32 }
+    else if t == "full-ritual" || t == "full" { 1.25f32 }
+    else { 1.0f32 }
+}
+
+pub fn parse_on_flag(text: str) -> bool {
+    let t: str = text.trim()
+    if t.starts_with("on=1") || t.starts_with("on=true") { return true }
+    t == "on" || t == "1" || t == "true"
+}
+
+fn scene_level(raw: str, key: str, fallback: f32) -> f32 {
+    let v: f32 = parse_scene_f32(raw, key, fallback)
+    if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+}
+
+pub fn parse_perimeter_level(text: str) -> f32 {
+    let pos: u64 = text.find("level=") ?? text.len()
+    if pos >= text.len() { return 0.0f32 }
+    let start: u64 = pos + 6u64
+    let n: u64 = text.len()
+    let end: u64 = start
+    while end < n {
+        let b: u8 = text.byte(end)
+        if (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 45u8 || b == 101u8 || b == 69u8 || b == 43u8 { end += 1u64 } else { break }
+    }
+    if end == start { return 0.0f32 }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(text[start..end])?) } catch { std.Malformed { .. } => .None }
+    match parsed {
+        .Some(v) => clampf(v, 0.0, 1.0).to_f32(),
+        .None => 0.0f32,
+    }
+}
+
+pub fn parse_perimeter_pulse(text: str) -> (u64, f32) {
+    let spos: u64 = text.find("seq=") ?? text.len()
+    let seq: u64 = 0u64
+    if spos < text.len() {
+        let start: u64 = spos + 4u64
+        let n: u64 = text.len()
+        let end: u64 = start
+        while end < n {
+            let b: u8 = text.byte(end)
+            if b >= 48u8 && b <= 57u8 { end += 1u64 } else { break }
+        }
+        if end > start {
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(text[start..end])?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            seq = parsed ?? 0u64
+        }
+    }
+    let ppos: u64 = text.find("strength=") ?? text.len()
+    let strength: f32 = 0.0f32
+    if ppos < text.len() {
+        let start: u64 = ppos + 9u64
+        let n: u64 = text.len()
+        let end: u64 = start
+        while end < n {
+            let b: u8 = text.byte(end)
+            if (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 45u8 || b == 101u8 || b == 69u8 || b == 43u8 { end += 1u64 } else { break }
+        }
+        if end > start {
+            let parsed: Option<f64> = try { .Some(std.num.parse_f64(text[start..end])?) } catch { std.Malformed { .. } => .None }
+            match parsed {
+                .Some(v) => strength = clampf(v, 0.0, 1.0).to_f32(),
+                .None => (),
+            }
+        }
+    }
+    (seq, strength)
+}
+
+fn hex_nibble(n: u32) -> str {
+    let d: str = "0123456789abcdef"
+    let i: u64 = (n & 15u32).to_u64()
+    d[i..i + 1u64].clone()
+}
+
+fn hex_byte_str(b: u32) -> str {
+    "${hex_nibble((b >> 4u32) & 15u32)}${hex_nibble(b & 15u32)}"
+}
+
+pub fn hex_color(c: u32) -> str {
+    "#${hex_byte_str((c >> 16u32) & 255u32)}${hex_byte_str((c >> 8u32) & 255u32)}${hex_byte_str(c & 255u32)}"
+}
+
+fn cmd_print() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let st: FieldState = read_state()
+    let line: str = "bg=${hex_color(st.bg)} bg_dim=${hex_color(st.bg_dim)} surface=${hex_color(st.surface)} accent=${hex_color(st.accent)} accent_text=${hex_color(st.accent_text)} energy=${st.energy} pulse=${st.pulse} seed=${st.seed} look=${look_name(st.look)}\n"
+    if write_stdout(line) == 0u8 { 0u8 } else { 1u8 }
+}
+
+fn read_profile_fx() -> f32 needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text("${home_dir()}/.config/ritual/profile") {
+        .Some(text) => profile_fx(text),
+        .None => 1.0f32,
+    }
+}
+
+fn read_bloodmoon() -> f32 needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text("${home_dir()}/.cache/bscene/bloodmoon") {
+        .Some(text) => if parse_on_flag(text) { 1.0f32 } else { 0.0f32 },
+        .None => 0.0f32,
+    }
+}
+
+fn read_sleeping() -> bool needs { std.sys.Fs, std.sys.Env } {
+    match read_opt_text("${home_dir()}/.cache/ritual/suspended") {
+        .Some(text) => parse_on_flag(text),
+        .None => false,
+    }
+}
+
+fn send_cathedral(handle: std.ffi.MutPtr<u8>, state_text: str) needs { InkShim, std.sys.Fs, std.sys.Env } {
+    let ctx: str = parse_scene_str(state_text, "context")
+    let reason: str = parse_scene_str(state_text, "pressure_reason")
+    let low_batt: i32 = if reason.contains("battery") { 1i32 } else { 0i32 }
+    InkShim.set_cathedral(handle, context_code(ctx), low_batt, read_bloodmoon(), read_profile_fx())
+    let present: f32 = parse_scene_f32(state_text, "win_present", 0.0f32)
+    let full: f32 = parse_scene_f32(state_text, "win_fullscreen", 0.0f32)
+    if present > 0.5f32 && full < 0.5f32 {
+        InkShim.set_window(handle, 1i32,
+            parse_scene_f32(state_text, "win_x", 0.0f32),
+            parse_scene_f32(state_text, "win_y", 0.0f32),
+            parse_scene_f32(state_text, "win_w", 0.0f32),
+            parse_scene_f32(state_text, "win_h", 0.0f32))
+    } else {
+        InkShim.set_window(handle, 0i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    InkShim.set_sleep(handle, if read_sleeping() { 1i32 } else { 0i32 })
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, InkShim } {
+    if words.len() > 0u64 {
+        let a: str = words[0]
+        if a == "-h" || a == "--help" || a == "help" { return write_stdout(HELP) }
+        if a == "-v" || a == "--version" { return write_stdout("${VERSION}\n") }
+        if a == "--print" { return cmd_print() }
+        eprint("bwall: unknown option '${a}' (try --help)")
+        return 2u8
+    }
+    let created: Option<std.ffi.MutPtr<u8>> = InkShim.create()
+    let handle: std.ffi.MutPtr<u8> = match created {
+        .Some(h) => h,
+        .None => {
+            eprint("bwall: cannot create the wallpaper surface")
+            return 1u8
+        },
+    }
+    send_state(handle, read_state())
+    InkShim.set_workspace(handle, read_workspace())
+    InkShim.set_weather(handle, read_weather())
+    let frozen: i32 = if reduced_motion() { 1i32 } else { 0i32 }
+    InkShim.set_frozen(handle, frozen)
+    let last_pulse_seq: u64 = match read_opt_text("${perimeter_dir()}/pulse") {
+        .Some(text) => parse_perimeter_pulse(text).0,
+        .None => 0u64,
+    }
+    let last_perimeter: f32 = -1.0f32
+    let last_scene_pulse_seq: u64 = match read_opt_text("${scene_dir()}/pulse") {
+        .Some(text) => parse_perimeter_pulse(text).0,
+        .None => 0u64,
+    }
+    let suspended: i32 = 0i32
+    let iter: u64 = 0u64
+    let running: bool = true
+    while running {
+        if InkShim.pump(handle) == 0i32 {
+            running = false
+            break
+        }
+        iter += 1u64
+        if iter % 12u64 == 0u64 {
+            let want: i32 = if reduced_motion() { 1i32 } else { 0i32 }
+            if want != frozen {
+                frozen = want
+                InkShim.set_frozen(handle, frozen)
+            }
+        }
+        if frozen != 0i32 && iter % 12u64 != 0u64 {
+            continue
+        }
+        if iter % 6u64 == 0u64 {
+            match read_opt_text("${perimeter_dir()}/pulse") {
+                .Some(text) => {
+                    let (seq, strength): (u64, f32) = parse_perimeter_pulse(text)
+                    if seq > 0u64 && seq != last_pulse_seq {
+                        last_pulse_seq = seq
+                        InkShim.pulse(handle, strength)
+                    }
+                },
+                .None => (),
+            }
+            match read_opt_text("${scene_dir()}/pulse") {
+                .Some(text) => {
+                    let (seq, strength): (u64, f32) = parse_perimeter_pulse(text)
+                    if seq > 0u64 && seq != last_scene_pulse_seq {
+                        last_scene_pulse_seq = seq
+                        InkShim.pulse(handle, strength)
+                    }
+                },
+                .None => (),
+            }
+        }
+        if iter % 12u64 == 0u64 {
+            InkShim.set_workspace(handle, read_workspace())
+            InkShim.set_weather(handle, read_weather())
+            let level: f32 = match read_opt_text("${perimeter_dir()}/ambient") {
+                .Some(text) => parse_perimeter_level(text),
+                .None => 0.0f32,
+            }
+            if (level - last_perimeter).abs() > 0.001f32 {
+                last_perimeter = level
+                InkShim.set_perimeter(handle, level)
+            }
+            match read_opt_text("${scene_dir()}/state") {
+                .Some(text) => {
+                    let tempo: f32 = parse_scene_f32(text, "tempo", 1.0f32)
+                    InkShim.set_scene(handle, tempo,
+                        scene_level(text, "heat", 0.0f32),
+                        scene_level(text, "horizon", 0.0f32),
+                        scene_level(text, "pressure", 0.0f32),
+                        scene_level(text, "idle", 0.0f32))
+                    let full: f32 = parse_scene_f32(text, "win_fullscreen", 0.0f32)
+                    let want_susp: i32 = if full > 0.5f32 { 1i32 } else { 0i32 }
+                    if want_susp != suspended {
+                        suspended = want_susp
+                        InkShim.set_suspended(handle, suspended)
+                    }
+                    send_cathedral(handle, text)
+                },
+                .None => {
+                    InkShim.set_scene(handle, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+                    if suspended != 0i32 {
+                        suspended = 0i32
+                        InkShim.set_suspended(handle, 0i32)
+                    }
+                },
+            }
+        }
+        if iter % 24u64 == 0u64 {
+            send_state(handle, read_state())
+        }
+    }
+    InkShim.destroy(handle)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, InkShim,
+    } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

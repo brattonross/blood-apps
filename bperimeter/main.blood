@@ -1,0 +1,707 @@
+namespace bperimeter
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bperimeter ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bperimeter ${VERSION_TRIPLE} — calm attention perimeter and notification holding pen
+
+usage: bperimeter daemon [--replace] [--seconds N]
+       bperimeter status
+       bperimeter summon [--print] [--hold MS] [--no-ack]
+       bperimeter ack | dismiss
+       bperimeter map [--show]
+       bperimeter policy
+       bperimeter paths
+       bperimeter -h | --version
+
+commands:
+  daemon            own org.freedesktop.Notifications, hold notifications, breathe
+                    the perimeter, never show a popup
+  status            print pending items, token budget and edge level
+  summon            pull the digest to centre (acknowledges it)
+  ack | dismiss     acknowledge every pending item
+  map               explain every ambient signal and where it comes from
+  policy            show per-app classes and the interruption budget
+  paths             print the cache directory
+
+options:
+  --replace         take the notification name from a running daemon
+  --seconds N       stop the daemon after N seconds (mostly for demos)
+  --print           print the digest instead of opening the overlay
+  --hold MS         keep the overlay open for up to MS milliseconds
+  --no-ack          leave items pending after summoning
+  --show            draw the perimeter map as an overlay
+  -h, --help        show this help
+  -v, --version     show the version
+"
+
+priv extern service PerimeterShim {
+    fn start(replace: i32, mut err: [u8]) -> Option<std.ffi.MutPtr<u8>> = "bp_start";
+    fn poll(handle: std.ffi.MutPtr<u8>, mut out: [u8]) -> i32 = "bp_poll";
+    fn stop(handle: std.ffi.MutPtr<u8>) = "bp_stop";
+    fn overlay(
+        title: std.ffi.CStr, subtitle: std.ffi.CStr, rows: std.ffi.CStr, footer: std.ffi.CStr,
+        accent: std.ffi.CStr, bg: std.ffi.CStr, fg: std.ffi.CStr, muted: std.ffi.CStr,
+        timeout_ms: i32
+    ) -> i32 = "bp_overlay_show";
+}
+
+pub const TOKENS_PER_WINDOW: u64 = 3u64
+pub const TOKEN_WINDOW_MS: u64 = 3_600_000u64
+pub const DETAIL_TTL_MS: u64 = 900_000u64
+pub const PULSE_MIN_MS: u64 = 200u64
+pub const APP_MAX: u64 = 48u64
+pub const TITLE_MAX: u64 = 110u64
+
+@derive(Copy, Eq, Show)
+pub enum Policy {
+    Quiet
+    Ambient
+    Knock
+}
+
+@derive(Copy)
+pub struct Outcome {
+    pub emitted: bool = false
+    pub spent: bool = false
+    pub strength: f32 = 0.0f32
+    pub kind: Policy = .Ambient
+}
+
+pub struct Event {
+    pub app: str = ""
+    pub summary: str = ""
+    pub urgency: u64 = 1u64
+}
+
+pub struct Item {
+    pub app: str = ""
+    pub count: u64 = 0u64
+    pub title: str = ""
+    pub urgency: u64 = 1u64
+    pub first_ms: u64 = 0u64
+    pub last_ms: u64 = 0u64
+}
+
+pub struct State {
+    pub items: Vec<Item> = []
+    pub tokens: u64 = TOKENS_PER_WINDOW
+    pub window_ms: u64 = 0u64
+    pub seq: u64 = 0u64
+    pub last_pulse_ms: u64 = 0u64
+    pub has_pulse: bool = false
+    pub total: u64 = 0u64
+}
+
+pub fn policy_label(p: Policy) -> str {
+    match p {
+        .Quiet => "quiet",
+        .Ambient => "ambient",
+        .Knock => "knock",
+    }
+}
+
+pub fn policy_for(app: str) -> Policy {
+    let a: str = std.text.lower(app.trim())
+    let quiet_words: [str] = ["slack", "discord", "telegram", "element", "ktorrent", "qbittorrent", "transmission", "steam", "spotify", "signal"]
+    for w in quiet_words {
+        if a.contains(w) { return .Quiet }
+    }
+    .Ambient
+}
+
+pub fn sanitize_text(raw: str, max: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b: u8 = raw.byte(i)
+        if b < 32u8 || b == 127u8 { out.push_byte(32u8) } else { out.push_byte(b) }
+    }
+    let cleaned: str = std.text.from_utf8_lossy(out.view_of()).trim().clone()
+    if max > 0u64 && cleaned.len() > max {
+        let cut: u64 = cleaned.floor_char_boundary(max)
+        return cleaned[0..cut].trim().clone()
+    }
+    cleaned
+}
+
+pub fn parse_urgency(raw: str) -> u64 {
+    let t: str = raw.trim()
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(t)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    match parsed {
+        .Some(v) => if v > 2u64 { 2u64 } else { v },
+        .None => 1u64,
+    }
+}
+
+pub fn parse_event(raw: str) -> Option<Event> {
+    let p1: u64 = raw.find("\t") ?? raw.len()
+    if p1 >= raw.len() { return .None }
+    let rest: str = raw[p1 + 1u64..raw.len()]
+    let p2: u64 = rest.find("\t") ?? rest.len()
+    let app_raw: str = sanitize_text(raw[0..p1], APP_MAX)
+    let app: str = if app_raw.len() == 0u64 { "unknown" } else { app_raw }
+    let summary: str = sanitize_text(rest[0..p2], TITLE_MAX)
+    let urgency: u64 = if p2 < rest.len() { parse_urgency(rest[p2 + 1u64..rest.len()]) } else { 1u64 }
+    .Some(Event { app: app, summary: summary, urgency: urgency })
+}
+
+pub fn expire_titles(mut st: State, now_ms: u64) {
+    for i in 0..st.items.len() {
+        let last: u64 = st.items[i].last_ms
+        if st.items[i].title.len() > 0u64 && last > 0u64 && now_ms > last && now_ms - last >= DETAIL_TTL_MS {
+            st.items[i].title = ""
+        }
+    }
+}
+
+pub fn record_event(mut st: State, ev: Event, now_ms: u64) -> Outcome {
+    if st.window_ms == 0u64 { st.window_ms = now_ms }
+    if now_ms >= st.window_ms && now_ms - st.window_ms >= TOKEN_WINDOW_MS {
+        st.window_ms = now_ms
+        st.tokens = TOKENS_PER_WINDOW
+    }
+    st.seq += 1u64
+    st.total += 1u64
+    let found: Option<u64> = .None
+    for i in 0..st.items.len() {
+        if st.items[i].app == ev.app { found = .Some(i) }
+    }
+    match found {
+        .Some(i) => {
+            st.items[i].count += 1u64
+            st.items[i].title = ev.summary.clone()
+            st.items[i].urgency = ev.urgency
+            st.items[i].last_ms = now_ms
+        },
+        .None => {
+            st.items.push(Item {
+                app: ev.app.clone(),
+                count: 1u64,
+                title: ev.summary.clone(),
+                urgency: ev.urgency,
+                first_ms: now_ms,
+                last_ms: now_ms,
+            })
+        },
+    }
+    let base: Policy = policy_for(ev.app)
+    let kind: Policy = base
+    let spent: bool = false
+    if ev.urgency >= 2u64 && st.tokens > 0u64 {
+        st.tokens -= 1u64
+        spent = true
+        kind = .Knock
+    }
+    let out: Outcome = Outcome {}
+    out.kind = kind
+    out.spent = spent
+    if kind is .Quiet { return out }
+    if st.has_pulse && now_ms >= st.last_pulse_ms && now_ms - st.last_pulse_ms < PULSE_MIN_MS { return out }
+    out.emitted = true
+    if kind is .Knock {
+        out.strength = 0.95f32
+    } else if ev.urgency >= 2u64 {
+        out.strength = 0.72f32
+    } else {
+        out.strength = 0.44f32
+    }
+    st.has_pulse = true
+    st.last_pulse_ms = now_ms
+    out
+}
+
+pub fn pending_count(st: State) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..st.items.len() { n += st.items[i].count }
+    n
+}
+
+pub fn critical_count(st: State) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..st.items.len() {
+        if st.items[i].urgency >= 2u64 { n += st.items[i].count }
+    }
+    n
+}
+
+pub fn compute_level(st: State) -> f64 {
+    let pending: u64 = pending_count(st)
+    if pending == 0u64 { return 0.0 }
+    let critical: u64 = critical_count(st)
+    let raw: f64 = 0.20 + 0.055 * pending.to_f64() + 0.14 * critical.to_f64()
+    if raw > 0.62 { 0.62 } else { raw }
+}
+
+pub fn fnum(v: f64) -> str {
+    let r: f64 = std.f64.round(v * 10000.0) / 10000.0
+    "${r}"
+}
+
+pub fn digest_text(st: State) -> str {
+    let out: str = ""
+    for i in 0..st.items.len() {
+        out.push("${st.items[i].app}\t${st.items[i].count}\t${st.items[i].title}\t${st.items[i].urgency}\n")
+    }
+    out
+}
+
+pub fn parse_digest(text: str) -> Vec<Item> {
+    let items: Vec<Item> = []
+    for line in text.lines() {
+        if line.trim().len() == 0u64 { continue }
+        let cols: Vec<str> = line.split("\t")
+        if cols.len() < 4u64 { continue }
+        let count: u64 = try { std.num.parse_u64(cols[1].trim())? } catch {
+            std.Malformed { .. } => 0u64,
+            std.Overflow { .. } => 0u64,
+        }
+        if count == 0u64 { continue }
+        let urgency: u64 = parse_urgency(cols[3])
+        items.push(Item {
+            app: sanitize_text(cols[0], APP_MAX),
+            count: count,
+            title: sanitize_text(cols[2], TITLE_MAX),
+            urgency: urgency,
+            first_ms: 0u64,
+            last_ms: 0u64,
+        })
+    }
+    items
+}
+
+pub fn meta_text(st: State) -> str {
+    "tokens=${st.tokens} total=${st.total} seq=${st.seq} window_ms=${st.window_ms}\n"
+}
+
+pub fn meta_u64(text: str, key: str) -> Option<u64> {
+    let pat: str = "${key}="
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return .None }
+    let n: u64 = text.len()
+    let p: u64 = pos + pat.len()
+    let start: u64 = p
+    while p < n {
+        let b: u8 = text.byte(p)
+        if b >= 48u8 && b <= 57u8 { p += 1u64 } else { break }
+    }
+    if p == start { return .None }
+    try { .Some(std.num.parse_u64(text[start..p])?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+}
+
+fn eprint(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+fn root_dir() -> str needs { std.sys.Env } {
+    let override_opt: Option<str> = std.sys.Env.var("BPERIMETER_DIR")
+    let d: str = match override_opt {
+        .Some(v) if v.len() > 0u64 => v,
+        _ => "${home_dir()}/.cache/bperimeter",
+    }
+    d
+}
+
+fn read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn ensure_dir(dir: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn write_atomic_text(path: str, text: str) needs { std.sys.Fs } {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let _ = try { std.sys.Fs.write_atomic(path, b.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn load_state(dir: str, now_ms: u64) -> State needs { std.sys.Fs } {
+    let st: State = State {}
+    match read_opt_text("${dir}/digest") {
+        .Some(text) => st.items = parse_digest(text),
+        .None => (),
+    }
+    match read_opt_text("${dir}/meta") {
+        .Some(text) => {
+            st.tokens = meta_u64(text, "tokens") ?? TOKENS_PER_WINDOW
+            st.total = meta_u64(text, "total") ?? 0u64
+            st.seq = meta_u64(text, "seq") ?? 0u64
+            st.window_ms = meta_u64(text, "window_ms") ?? 0u64
+            if st.tokens > TOKENS_PER_WINDOW { st.tokens = TOKENS_PER_WINDOW }
+        },
+        .None => (),
+    }
+    if st.window_ms > now_ms { st.window_ms = now_ms }
+    expire_titles(mut st, now_ms)
+    st
+}
+
+pub fn write_state(dir: str, st: State) needs { std.sys.Fs } {
+    ensure_dir(dir)
+    write_atomic_text("${dir}/digest", digest_text(st))
+    write_atomic_text("${dir}/meta", meta_text(st))
+    let level: f64 = compute_level(st)
+    let ambient: str = "level=${fnum(level)}\npending=${pending_count(st)}\ncritical=${critical_count(st)}\n"
+    write_atomic_text("${dir}/ambient", ambient)
+}
+
+pub fn write_pulse(dir: str, seq: u64, strength: f32) needs { std.sys.Fs } {
+    let text: str = "seq=${seq}\nstrength=${fnum(strength.to_f64())}\n"
+    ensure_dir(dir)
+    write_atomic_text("${dir}/pulse", text)
+}
+
+fn ack_path(dir: str) -> str {
+    "${dir}/ack"
+}
+
+fn read_ack(dir: str) -> Option<u64> needs { std.sys.Fs } {
+    match read_opt_text(ack_path(dir)) {
+        .Some(text) => {
+            let t: str = text.trim()
+            if t.len() == 0u64 { return .None }
+            try { .Some(std.num.parse_u64(t)?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+fn write_ack(dir: str, seq: u64) needs { std.sys.Fs } {
+    ensure_dir(dir)
+    write_atomic_text(ack_path(dir), "${seq}\n")
+}
+
+fn now_ms() -> u64 {
+    std.perf.now_ns() / 1_000_000u64
+}
+
+fn c_text(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 { n += 1u64 }
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+fn cstr(s: str) -> Option<std.ffi.CStr> needs { std.mem.Arena } {
+    try { .Some(std.ffi.CStr.from_str(s)?) } catch { std.Malformed { .. } => .None }
+}
+
+fn pad_right(s: str, width: u64) -> str {
+    let out: str = s.clone()
+    let len: u64 = out.len()
+    while len < width {
+        out.push(" ")
+        len += 1u64
+    }
+    out
+}
+
+fn opt_str_field(text: str, key: str) -> Option<str> {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let c: std.json.Cursor = std.json.Cursor.new(b.view_of())
+    try { c.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn palette_colors() -> (str, str, str, str) needs { std.sys.Fs, std.sys.Env } {
+    let accent: str = "#53ff78"
+    let bg: str = "#152931"
+    let fg: str = "#f1ecfb"
+    let muted: str = "#a2a4d1"
+    let path: str = "${home_dir()}/.config/theme/palette.json"
+    match read_opt_text(path) {
+        .Some(text) => {
+            accent = (opt_str_field(text, "accent") ?? accent).clone()
+            bg = (opt_str_field(text, "bg") ?? bg).clone()
+            fg = (opt_str_field(text, "fg") ?? fg).clone()
+            muted = (opt_str_field(text, "muted") ?? muted).clone()
+        },
+        .None => (),
+    }
+    (accent, bg, fg, muted)
+}
+
+fn show_overlay(title: str, subtitle: str, rows: str, footer: str, timeout_ms: i32) -> i32 needs { PerimeterShim, std.mem.Arena, std.sys.Fs, std.sys.Env } {
+    let (accent, bg, fg, muted): (str, str, str, str) = palette_colors()
+    let tc: std.ffi.CStr = match cstr(title) { .Some(v) => v, .None => return -2i32 }
+    let sc: std.ffi.CStr = match cstr(subtitle) { .Some(v) => v, .None => return -2i32 }
+    let rc: std.ffi.CStr = match cstr(rows) { .Some(v) => v, .None => return -2i32 }
+    let fc: std.ffi.CStr = match cstr(footer) { .Some(v) => v, .None => return -2i32 }
+    let ac: std.ffi.CStr = match cstr(accent) { .Some(v) => v, .None => return -2i32 }
+    let bc: std.ffi.CStr = match cstr(bg) { .Some(v) => v, .None => return -2i32 }
+    let gc: std.ffi.CStr = match cstr(fg) { .Some(v) => v, .None => return -2i32 }
+    let mc: std.ffi.CStr = match cstr(muted) { .Some(v) => v, .None => return -2i32 }
+    PerimeterShim.overlay(tc, sc, rc, fc, ac, bc, gc, mc, timeout_ms)
+}
+
+fn plain_digest(st: State) -> str {
+    let pending: u64 = pending_count(st)
+    if pending == 0u64 { return "Nothing waiting. The edge is still.\n" }
+    let out: str = "PERIMETER DIGEST — ${pending} waiting from ${st.items.len()} apps\n"
+    for i in 0..st.items.len() {
+        let it: Item = st.items[i]
+        let title: str = if it.title.len() > 0u64 { it.title.clone() } else { "(title expired)" }
+        out.push("  ${pad_right(it.app, 14)} x${it.count}  ${policy_label(policy_for(it.app))}  —  ${title}\n")
+    }
+    out
+}
+
+fn render_digest_overlay(st: State, hold_ms: i32) -> i32 needs {
+    PerimeterShim, std.mem.Arena, std.sys.Fs, std.sys.Env,
+} {
+    let pending: u64 = pending_count(st)
+    let title: str = "Quiet digest"
+    let subtitle: str = if pending == 0u64 {
+        "Nothing waiting. The edge is still."
+    } else {
+        "${pending} waiting from ${st.items.len()} apps · pulled, not pushed"
+    }
+    let rows: str = digest_text(st)
+    let footer: str = "titles expire after 15 min · bodies were never kept · summoning acknowledges"
+    show_overlay(title, subtitle, rows, footer, hold_ms)
+}
+
+fn cmd_daemon(words: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, PerimeterShim,
+} {
+    let replace: bool = false
+    let seconds: u64 = 0u64
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "--replace" { replace = true }
+        else if a == "--seconds" {
+            i += 1u64
+            if i >= words.len() { eprint("bperimeter: --seconds needs a number"); return 2u8 }
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(words[i])?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            seconds = match parsed { .Some(v) => v, .None => { eprint("bperimeter: --seconds needs a number"); return 2u8 } }
+        } else {
+            eprint("bperimeter: unknown daemon option '${a}'")
+            return 2u8
+        }
+        i += 1u64
+    }
+    let dir: str = root_dir()
+    ensure_dir(dir)
+    let st: State = load_state(dir, now_ms())
+    let err: std.bytes.Bytes = std.bytes.Bytes.zeroed(512u64)
+    let created: Option<std.ffi.MutPtr<u8>> = PerimeterShim.start(
+        if replace { 1i32 } else { 0i32 }, mut err.slice_mut(0u64, 512u64))
+    let handle: std.ffi.MutPtr<u8> = match created {
+        .Some(h) => h,
+        .None => {
+            eprint("bperimeter: ${c_text(err.view_of()).trim()}")
+            return 1u8
+        },
+    }
+    write_state(dir, st)
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(2048u64)
+    let start_ns: u64 = std.perf.now_ns()
+    let running: bool = true
+    while running {
+        let n: i32 = PerimeterShim.poll(handle, mut out.slice_mut(0u64, 2048u64))
+        if n < 0i32 { break }
+        if n > 0i32 {
+            let raw: str = c_text(out.view_of())
+            match parse_event(raw) {
+                .Some(ev) => {
+                    let t: u64 = now_ms()
+                    expire_titles(mut st, t)
+                    let outcome: Outcome = record_event(mut st, ev, t)
+                    write_state(dir, st)
+                    if outcome.emitted {
+                        write_pulse(dir, st.seq, outcome.strength)
+                    }
+                },
+                .None => (),
+            }
+        }
+        match read_ack(dir) {
+            .Some(ack) => {
+                if ack >= st.seq && st.items.len() > 0u64 {
+                    st.items.clear()
+                    write_state(dir, st)
+                }
+            },
+            .None => (),
+        }
+        if seconds > 0u64 {
+            let elapsed: u64 = std.perf.now_ns() - start_ns
+            if elapsed >= seconds * 1_000_000_000u64 {
+                running = false
+                break
+            }
+        }
+        std.sys.Clock.sleep(std.time.nanos(80_000_000u64))
+    }
+    PerimeterShim.stop(handle)
+    0u8
+}
+
+fn cmd_status() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let dir: str = root_dir()
+    let st: State = load_state(dir, now_ms())
+    let pending: u64 = pending_count(st)
+    let level: f64 = compute_level(st)
+    let text: str = "perimeter: ${pending} waiting from ${st.items.len()} apps · tokens ${st.tokens}/${TOKENS_PER_WINDOW} · edge ${fnum(level)}\n"
+    if pending == 0u64 {
+        text.push("  nothing waiting · the edge is still\n")
+    } else {
+        for i in 0..st.items.len() {
+            let it: Item = st.items[i]
+            let title: str = if it.title.len() > 0u64 { it.title.clone() } else { "(title expired)" }
+            let cls: str = if it.urgency >= 2u64 { "knock" } else { policy_label(policy_for(it.app)) }
+            text.push("  ${pad_right(it.app, 14)} x${pad_right("${it.count}", 2)} ${pad_right(cls, 8)} ${title}\n")
+        }
+    }
+    text.push("  ${pending} pending · summon to pull and acknowledge · bodies are discarded at the bus\n")
+    write_stdout(text)
+}
+
+fn cmd_summon(words: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, PerimeterShim, std.mem.Arena,
+} {
+    let print_only: bool = false
+    let no_ack: bool = false
+    let hold_ms: i32 = 9000i32
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "--print" { print_only = true }
+        else if a == "--no-ack" { no_ack = true }
+        else if a == "--hold" {
+            i += 1u64
+            if i >= words.len() { eprint("bperimeter: --hold needs milliseconds"); return 2u8 }
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(words[i])?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            hold_ms = match parsed { .Some(v) => v.to_i32(), .None => { eprint("bperimeter: --hold needs milliseconds"); return 2u8 } }
+        } else {
+            eprint("bperimeter: unknown summon option '${a}'")
+            return 2u8
+        }
+        i += 1u64
+    }
+    let dir: str = root_dir()
+    let st: State = load_state(dir, now_ms())
+    let pending: u64 = pending_count(st)
+    let rc: i32 = if print_only {
+        let ok: u8 = write_stdout(plain_digest(st))
+        if ok == 0u8 { 0i32 } else { 1i32 }
+    } else {
+        render_digest_overlay(st, hold_ms)
+    }
+    if rc == 0i32 && pending > 0u64 && !no_ack {
+        write_ack(dir, st.seq)
+    }
+    if rc != 0i32 {
+        eprint("bperimeter: overlay unavailable; printing digest")
+        let ok: u8 = write_stdout(plain_digest(st))
+        if ok == 0u8 { 0u8 } else { 1u8 }
+    } else {
+        0u8
+    }
+}
+
+fn cmd_ack() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let dir: str = root_dir()
+    let st: State = load_state(dir, now_ms())
+    let pending: u64 = pending_count(st)
+    if pending == 0u64 {
+        return write_stdout("perimeter: nothing to acknowledge\n")
+    }
+    write_ack(dir, st.seq)
+    write_stdout("perimeter: acknowledged ${pending} waiting items\n")
+}
+
+fn map_rows_text() -> str {
+    let rows: str = "EDGE GLOW\t\tsoft accent vignette around the screen · pending items\t0\n"
+    rows.push("RIPPLE\t\tone ring per ambient event · stronger for knocks\t0\n")
+    rows.push("TOKENS\t\t3 knocks per hour · roll over, never billed\t0\n")
+    rows.push("QUIET APPS\t\tSlack, Discord, KTorrent, Steam, Signal… count only, no ripple\t0\n")
+    rows.push("AMBIENT APPS\t\tone aggregated ripple, latest title only\t0\n")
+    rows.push("TITLES\t\theld at most 15 min in ~/.cache/bperimeter · bodies discarded at the bus\t0\n")
+    rows.push("ACK\t\tsummoning pulls the digest and clears the edge glow\t0\n")
+    rows
+}
+
+fn cmd_map(show: bool) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, PerimeterShim, std.mem.Arena,
+} {
+    if show {
+        let rows: str = map_rows_text()
+        let rc: i32 = show_overlay("Perimeter map", "what the edge means, and why", rows, "every ambient signal is local and explainable · pull to inspect", 12000i32)
+        if rc == 0i32 { return 0u8 }
+        eprint("bperimeter: overlay unavailable; printing map")
+    }
+    let text: str = "PERIMETER MAP\n"
+    text.push("  EDGE GLOW   soft accent vignette: pending items at the perimeter\n")
+    text.push("  RIPPLE      one ring per ambient event; stronger for knocks\n")
+    text.push("  TOKENS      3 knocks per hour; roll over, never billed\n")
+    text.push("  QUIET APPS  Slack, Discord, KTorrent, Steam, Signal, … count only, no ripple\n")
+    text.push("  AMBIENT     one aggregated ripple; latest title only\n")
+    text.push("  TITLES      held at most 15 min in ~/.cache/bperimeter; bodies discarded at the bus\n")
+    text.push("  ACK         summoning clears the edge glow\n")
+    write_stdout(text)
+}
+
+fn cmd_policy() -> u8 needs { std.sys.Stdio } {
+    let text: str = "POLICY\n"
+    text.push("  quiet apps   Slack, Discord, Telegram, Element, KTorrent, qBittorrent, Transmission, Steam, Spotify, Signal\n")
+    text.push("  everything else ambient: one aggregated ripple per event burst, latest title only\n")
+    text.push("  critical urgency knocks while interruption tokens remain\n")
+    text.push("  budget       ${TOKENS_PER_WINDOW} knocks per hour · titles expire after 15 min · bodies never stored\n")
+    write_stdout(text)
+}
+
+fn run(words: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, PerimeterShim, std.mem.Arena,
+} {
+    if words.len() == 0u64 { return write_stdout(HELP) }
+    let cmd: str = words[0]
+    if cmd == "-h" || cmd == "--help" || cmd == "help" { return write_stdout(HELP) }
+    if cmd == "-v" || cmd == "--version" { return write_stdout("${VERSION}\n") }
+    if cmd == "daemon" { return cmd_daemon(words[1..words.len()]) }
+    if cmd == "status" { return cmd_status() }
+    if cmd == "summon" { return cmd_summon(words[1..words.len()]) }
+    if cmd == "ack" || cmd == "dismiss" { return cmd_ack() }
+    if cmd == "map" {
+        let show: bool = words.len() > 1u64 && words[1] == "--show"
+        return cmd_map(show)
+    }
+    if cmd == "policy" { return cmd_policy() }
+    if cmd == "paths" { return write_stdout("${root_dir()}\n") }
+    eprint("bperimeter: unknown command '${cmd}' (try 'bperimeter --help')")
+    2u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live,
+        std.mem.Arena, PerimeterShim,
+    } {
+        let words: Vec<str> = std.os.args()
+        run(words.view_of())
+    }
+}

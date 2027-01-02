@@ -38,6 +38,7 @@ fn run() needs {
     std.sys.Random,
     std.sys.TlsRoots,
     http.HostLookup,
+    tls.Tls,
     std.tasks.Tasks,
 } fails { BotError } {
     let config: Config = try { Config.load()? } catch {
@@ -100,7 +101,7 @@ fn run() needs {
 }
 
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
+    provide { http.Client.Host, tls.Unaudited } {
         try {
             run()?
             0u8

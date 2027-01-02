@@ -14,7 +14,7 @@ priv extern service Shim {
     fn read_byte_timeout(ms: i32) -> i32 = "bsh_read_byte_timeout";
     fn write(fd: i32, buf: [u8]) -> i32 = "bsh_write";
     fn run_pipeline(plan: [u8], background: i32, label: [u8]) -> i32 = "bsh_run_pipeline";
-    fn reap_jobs() = "bsh_reap_jobs";
+    fn reap_jobs() -> i32 = "bsh_reap_jobs";
     fn print_jobs() -> i32 = "bsh_print_jobs";
     fn job_fg(id: i32) -> i32 = "bsh_job_fg";
     fn job_bg(id: i32) -> i32 = "bsh_job_bg";
@@ -89,6 +89,7 @@ struct ShellState {
     history_size: u64 = 0u64,
     exit: bool = false,
     code: u8 = 0u8,
+    prompt_tick: u64 = 0u64,
 }
 
 fn out_str(s: str) needs { Shim } {
@@ -147,9 +148,15 @@ fn abbrev_home(path: str, home: str) -> str {
     path.clone()
 }
 
-fn build_prompt(accent: str, cwd_display: str, branch: str) -> str {
+fn prompt_glyph(i: u64) -> str {
+    let glyphs: [str; 6] = ["\u{2726}", "\u{2727}", "\u{25c6}", "\u{2629}", "\u{2736}", "\u{269c}"]
+    let n: u64 = i % 6u64
+    glyphs[n].clone()
+}
+
+fn build_prompt(accent: str, cwd_display: str, branch: str, glyph: str) -> str {
     let extra: str = if branch.len() > 0u64 { " (${branch})" } else { "" }
-    "\u{001b}[38;5;240m${cwd_display}${extra}\u{001b}[0m ${accent}\u{276f} \u{001b}[0m"
+    "\u{001b}[38;5;240m${cwd_display}${extra}\u{001b}[0m \u{001b}[38;5;240m${glyph}\u{001b}[0m ${accent}\u{276f} \u{001b}[0m"
 }
 
 fn read_git_head(git_dir: str) -> str needs { std.sys.Fs } {
@@ -1971,6 +1978,10 @@ fn handle_bracketed_paste(line: Vec<u8>, cursor: u64) -> CompResult needs { Shim
     let last_cr: bool = false
     while !done {
         let b: i32 = Shim.read_byte()
+        if b == -3i32 {
+            let _ = Shim.reap_jobs()
+            continue
+        }
         if b < 0i32 { break }
         let cu: u32 = b.to_u32()
         if cu == 27u32 {
@@ -2045,6 +2056,19 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
             res.eof = true
             res.text = ""
             return res
+        }
+        if b == -3i32 {
+            let notified: i32 = Shim.reap_jobs()
+            if notified > 0i32 {
+                if search_active {
+                    let q: str = std.text.from_utf8_lossy(search_q.view_of())
+                    let hit: SearchHit = SearchHit { found: search_found, index: 0u64, text: search_text.clone() }
+                    redraw_search(q, hit)
+                } else {
+                    redraw(prompt, accent, line, cursor, suggest(mut st, line, cursor))
+                }
+            }
+            continue
         }
         if b == -2i32 {
             let _ = Shim.take_winch()
@@ -2166,11 +2190,13 @@ fn read_line(mut st: ShellState) -> EditResult needs { Shim, std.sys.Fs, std.sys
             continue
         }
         if code == 13u32 || code == 10u32 {
+            if cursor >= line.len() { out_str("\u{001b}[K") }
             out_str("\r\n")
             res.text = std.text.from_utf8_lossy(line.view_of())
             return res
         }
         if code == 3u32 {
+            if cursor >= line.len() { out_str("\u{001b}[K") }
             out_str("^C\r\n")
             line.clear()
             cursor = 0u64
@@ -2473,14 +2499,20 @@ fn parse_u64_opt(s: str) -> Option<u64> {
     }
 }
 
+fn parse_job_token(a: str) -> i32 {
+    if a == "%" || a == "%+" || a == "%%" { return 0i32 }
+    if a == "%-" { return -1i32 }
+    let s: str = if a.starts_with("%") { a[1u64..].clone() } else { a.clone() }
+    if s.len() == 0u64 { return 0i32 }
+    match parse_u64_opt(s) {
+        .Some(n) => if n > 0u64 && n <= 32u64 { n.to_i32() } else { -2i32 },
+        .None => -2i32,
+    }
+}
+
 fn parse_job_arg(words: Vec<str>) -> i32 {
     if words.len() < 2u64 { return 0i32 }
-    let a: str = words[1]
-    let s: str = if a.starts_with("%") { a[1u64..].clone() } else { a.clone() }
-    match parse_u64_opt(s) {
-        .Some(n) => n.to_i32(),
-        .None => 0i32,
-    }
+    parse_job_token(words[1])
 }
 
 fn run_genpw(mut st: ShellState, words: Vec<str>) needs { Shim, std.sys.Process } {
@@ -2646,8 +2678,8 @@ fn maybe_chime(raw_line: str, status: u8, elapsed_ns: u64) needs { Shim } {
     if parts.len() == 0u64 { return }
     let name: str = base_name(parts[0])
     if skip_chime_name(name) { return }
-    let cue: str = if status == 0u8 { "done" } else { "fail" }
-    let b: Vec<u8> = words_to_blob(["bchime", "play", cue])
+    let cue: str = if status == 0u8 { if elapsed_ns >= 45_000_000_000u64 { "build_done" } else { "done" } } else { "fail" }
+    let b: Vec<u8> = words_to_blob(["bsound", "play", cue])
     let _ = Shim.spawn_detached(b.view_of())
 }
 
@@ -2771,13 +2803,27 @@ fn handle_builtin(mut st: ShellState, words: Vec<str>) -> bool needs { Shim, std
         return true
     }
     if cmd == "wait" {
-        let id: i32 = parse_job_arg(words)
-        let rc: i32 = Shim.wait_jobs(id)
-        if rc < 0i32 {
-            err_str("bsh: wait: no such job${nl()}")
-            st.code = 127u8
+        if words.len() < 2u64 {
+            let rc: i32 = Shim.wait_jobs(0i32)
+            if rc < 0i32 {
+                err_str("bsh: wait: no such job${nl()}")
+                st.code = 127u8
+            } else {
+                st.code = (rc & 255i32).to_u8()
+            }
         } else {
-            st.code = (rc & 255i32).to_u8()
+            let wi: u64 = 1u64
+            while wi < words.len() {
+                let id: i32 = parse_job_token(words[wi])
+                let rc: i32 = Shim.wait_jobs(id)
+                if rc < 0i32 {
+                    err_str("bsh: wait: no such job${nl()}")
+                    st.code = 127u8
+                } else {
+                    st.code = (rc & 255i32).to_u8()
+                }
+                wi += 1u64
+            }
         }
         return true
     }
@@ -3353,7 +3399,8 @@ fn interactive_run() -> u8 needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Proces
     st.cwd = std.sys.Env.var("PWD") ?? home_dir()
     if st.cwd.len() == 0u64 { st.cwd = home_dir() }
     st.accent = accent_ansi()
-    st.prompt = build_prompt(st.accent, abbrev_home(st.cwd, home_dir()), git_branch(st.cwd))
+    st.prompt_tick += 1u64
+    st.prompt = build_prompt(st.accent, abbrev_home(st.cwd, home_dir()), git_branch(st.cwd), prompt_glyph(st.prompt_tick))
     load_history(mut st)
     load_config_file(mut st, "${home_dir()}/.config/bsh/config")
     let _ = Shim.init()
@@ -3363,7 +3410,8 @@ fn interactive_run() -> u8 needs { Shim, std.sys.Env, std.sys.Fs, std.sys.Proces
         let _ = Shim.reap_jobs()
         update_bdirenv(mut st)
         sync_history(mut st)
-        st.prompt = build_prompt(st.accent, abbrev_home(st.cwd, home_dir()), git_branch(st.cwd))
+        st.prompt_tick += 1u64
+    st.prompt = build_prompt(st.accent, abbrev_home(st.cwd, home_dir()), git_branch(st.cwd), prompt_glyph(st.prompt_tick))
         emit_prompt_integration(st)
         out_str("\u{001b}]133;A\u{001b}\\")
         let ed: EditResult = read_line(mut st)

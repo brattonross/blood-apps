@@ -333,12 +333,14 @@ fn apply_state(a: Attunement, reason: str) -> bool needs { std.sys.Fs, std.sys.P
     let engine: str = "${home_dir()}/.config/hypr/scripts/theme-engine.py"
     let wall_script: str = "${home_dir()}/.config/hypr/scripts/set-wallpaper.sh"
     if !a.enabled {
-        let _ = run_proc(engine, ["reapply", "--no-wallpaper"])
+        let _ = run_proc(engine, ["reapply", "--no-wallpaper", "--fast"])
         let _ = run_proc(wall_script, [])
         return true
     }
-    let (ok_theme, theme_out) = run_proc(engine, ["reapply", "--no-wallpaper"])
+    let (ok_theme, theme_out) = run_proc(engine, ["reapply", "--no-wallpaper", "--fast"])
     if !ok_theme { eprint("battune: theme-engine failed: ${theme_out.trim()}") }
+    let (bink_ok, _bink_out) = run_proc("pgrep", ["-x", "bwall"])
+    if bink_ok { return true }
     let pal_text: str = read_opt_text("${theme_dir()}/palette.json") ?? ""
     let pal: PaletteColors = parse_palette(pal_text)
     let svg: str = build_svg(a, pal)

@@ -18,7 +18,7 @@ Minimal interactive shell in Blood, built as a fast replacement for fish on this
 - Tab completion for commands/aliases (PATH cached on first use), filesystem paths (escaped spaces/metacharacters; directories only for `cd`/`z`/`tf`/`bcd`), empty-token argument listing, and basic per-tool completion for `git` subcommands/branches, `bun`, `blood`, `bcd`, `bdirenv`, `yay`/`pacman` flags, and `just` recipes.
 - Detached `bcd add` after directory changes.
 - `bdirenv` integration by invoking its bash-format hook only when the nearest `.envrc` changes, including stderr warnings.
-- `bchime` post-exec cues for commands over 4 seconds, matching the old fish hook and skip list.
+- `bsound` post-exec cues for commands over 4 seconds, matching the old fish hook and skip list.
 - `genpw` builtin matching the old fish function, including 30-second conditional clipboard clear.
 
 ## Measured on this machine

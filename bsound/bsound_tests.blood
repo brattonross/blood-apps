@@ -1,4 +1,4 @@
-namespace bchime
+namespace bsound
 
 fn all_finite(buf: audio.Buffer) -> bool {
     for i in 0..buf.samples.len() {
@@ -7,7 +7,7 @@ fn all_finite(buf: audio.Buffer) -> bool {
     true
 }
 
-test "bchime: every cue renders finite, audible audio with bounded duration" {
+test "bsound: every cue renders finite, audible audio with bounded duration" {
     for c in cue_infos() {
         assert is_cue(c.name)
         let buf: audio.Buffer = render_cue(c.name, SoundParams {})
@@ -21,7 +21,7 @@ test "bchime: every cue renders finite, audible audio with bounded duration" {
     }
 }
 
-test "bchime: aliases resolve to canonical cues" {
+test "bsound: aliases resolve to canonical cues" {
     assert is_cue("verify")
     assert is_cue("proof")
     assert is_cue("error")
@@ -31,7 +31,7 @@ test "bchime: aliases resolve to canonical cues" {
     assert !is_cue("nope")
 }
 
-test "bchime: semitone transposition is octave-exact" {
+test "bsound: semitone transposition is octave-exact" {
     let a: f64 = semis(440.0, 0)
     let b: f64 = semis(440.0, 12)
     let c: f64 = semis(440.0, -12)
@@ -40,7 +40,7 @@ test "bchime: semitone transposition is octave-exact" {
     assert (c - 220.0).abs() < 0.001
 }
 
-test "bchime: sound params parse and clamp bad values" {
+test "bsound: sound params parse and clamp bad values" {
     let p: SoundParams = parse_sound_params("{\"sound_gain\":0.35,\"sound_transpose\":-3,\"sound_muted\":true}")
     assert (p.gain - 0.35).abs() < 0.0001
     assert p.transpose == -3
@@ -55,7 +55,7 @@ test "bchime: sound params parse and clamp bad values" {
     assert !r.muted
 }
 
-test "bchime: workspace id parsing and cue mapping" {
+test "bsound: workspace id parsing and cue mapping" {
     assert parse_workspace_id("3") == .Some(3u64)
     assert parse_workspace_id("2,web") == .Some(2u64)
     assert parse_workspace_id("magic") == .None
@@ -65,7 +65,7 @@ test "bchime: workspace id parsing and cue mapping" {
     assert workspace_cue(9u64) == "ws5"
 }
 
-test "bchime: hyprland events parse and rate limiting works" {
+test "bsound: hyprland events parse and rate limiting works" {
     let ws: Option<EventRequest> = parse_event("workspace>>2")
     match ws {
         .Some(r) => {
@@ -100,7 +100,7 @@ test "bchime: hyprland events parse and rate limiting works" {
     assert should_play(mut st, next, 1_200_000_000u64) is .Some("ws3")
 }
 
-test "bchime: transient and empty-title windows are silenced" {
+test "bsound: transient and empty-title windows are silenced" {
     let popup: EventRequest = parse_event("openwindow>>560c19e5fd40,1,steam,") ?? EventRequest {}
     assert popup.cue == "open"
     assert popup.ignored
@@ -126,7 +126,7 @@ test "bchime: transient and empty-title windows are silenced" {
     assert should_play(mut st, open_a, 3_400_000_000u64) is .Some("open")
 }
 
-test "bchime: gain scaling and PCM encoding" {
+test "bsound: gain scaling and PCM encoding" {
     let buf: audio.Buffer = render_cue("ws1", SoundParams {})
     let quiet: audio.Buffer = apply_gain(move buf, 0.5)
     assert peak_of(quiet) > 0.0f32
@@ -134,4 +134,37 @@ test "bchime: gain scaling and PCM encoding" {
     assert pcm.len() == quiet.samples.len() * 2u64
     let loud: audio.Buffer = apply_gain(quiet, 0.0)
     assert peak_of(loud) == 0.0f32
+}
+
+test "bsound: studio and fast cue families stay separated" {
+    assert is_studio_cue("focus_in")
+    assert is_studio_cue("dusk")
+    assert is_studio_cue("dawn")
+    assert is_studio_cue("notify")
+    assert is_studio_cue("notify_urgent")
+    assert is_studio_cue("lock")
+    assert is_studio_cue("unlock")
+    assert is_studio_cue("done")
+    assert is_studio_cue("fail")
+    assert is_studio_cue("success")
+    assert is_studio_cue("commit")
+    assert is_studio_cue("startup")
+    assert is_studio_cue("gong")
+    assert !is_studio_cue("ws1")
+    assert !is_studio_cue("open")
+    assert !is_studio_cue("close")
+    assert !is_studio_cue("tick")
+    assert !is_studio_cue("screenshot")
+}
+
+test "bsound: fast cues vary cleanly by variant" {
+    for c in ["ws1", "open", "close", "tick", "screenshot"] {
+        let a: audio.Buffer = render_cue(c, SoundParams { variant: 0u32 })
+        let b: audio.Buffer = render_cue(c, SoundParams { variant: 5u32 })
+        assert all_finite(a)
+        assert all_finite(b)
+        assert peak_of(a) > 0.0001f32
+        assert peak_of(b) > 0.0001f32
+        assert a.samples.len() == b.samples.len()
+    }
 }

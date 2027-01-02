@@ -78,23 +78,23 @@ test "battune: context transitions use dwell and deep-work credit" {
 test "battune: mood modulation and night/music rules" {
     let a: Attunement = build_attunement(.DeepWork, false, .Auto, 14u64, 20261228u64, true, 1000u64)
     assert a.context == .DeepWork
-    assert a.sound_gain > 0.5 && a.sound_gain < 0.6
+    assert a.sound_gain > 0.75
     assert a.pulse < 0.2
     let low: Attunement = build_attunement(.DeepWork, false, .Low, 14u64, 20261228u64, true, 1000u64)
     assert low.saturation < a.saturation
-    assert low.sound_gain < a.sound_gain
+    assert (low.sound_gain - a.sound_gain).abs() < 0.0001
     assert low.sound_transpose == -4
     let lit: Attunement = build_attunement(.Browsing, false, .Lit, 14u64, 20261228u64, true, 1000u64)
     assert lit.saturation > 0.9
     assert lit.pulse > 0.2
     let night: Attunement = build_attunement(.Browsing, false, .Auto, 23u64, 20261228u64, true, 1000u64)
     assert night.context == .Night
-    assert night.sound_gain < 0.3
+    assert night.sound_gain > 0.75
     let gaming: Attunement = build_attunement(.Gaming, false, .Auto, 14u64, 20261228u64, true, 1000u64)
-    assert effective_sound_muted(gaming)
+    assert !effective_sound_muted(gaming)
     let music_code: Attunement = build_attunement(.DeepWork, true, .Auto, 14u64, 20261228u64, true, 1000u64)
     assert music_code.context == .DeepWork
-    assert music_code.sound_gain < a.sound_gain
+    assert (music_code.sound_gain - a.sound_gain).abs() < 0.0001
     let listening: Attunement = build_attunement(.Browsing, true, .Auto, 14u64, 20261228u64, true, 1000u64)
     assert listening.context == .Listening
     let disabled: Attunement = build_attunement(.General, false, .Auto, 14u64, 20261228u64, false, 1000u64)
@@ -117,11 +117,12 @@ test "battune: attunement JSON carries theme and sound fields" {
 }
 
 test "battune: mpris track parse and media tint apply" {
-    let meta: str = "a{sv} 4 \"mpris:artUrl\" s \"file:///tmp/cover.png\" \"xesam:artist\" as 1 \"Artist Name\" \"xesam:title\" s \"Track Title\" \"mpris:length\" x 123"
+    let meta: str = "a{sv} 4 \"mpris:artUrl\" s \"file:///tmp/cover.png\" \"xesam:artist\" as 1 \"Artist Name\" \"xesam:album\" s \"Dream Album\" \"xesam:title\" s \"Track Title\" \"mpris:length\" x 123"
     let t: MediaTrack = parse_track(meta, "s \"Playing\"", "org.mpris.MediaPlayer2.test")
     assert t.playing
     assert t.title == "Track Title"
     assert t.artist == "Artist Name"
+    assert t.album == "Dream Album"
     assert t.art == "file:///tmp/cover.png"
     assert t.dest == "org.mpris.MediaPlayer2.test"
     assert valid_hex_color("#a1b2c3")
@@ -133,10 +134,12 @@ test "battune: mpris track parse and media tint apply" {
     assert tinted.media_color == "#a1b2c3"
     assert tinted.media_title == "Track Title"
     assert tinted.media_artist == "Artist Name"
+    assert tinted.media_album == "Dream Album"
     let js: str = attunement_json(tinted, "music", "/tmp/inkfield.png")
     assert js.contains("\"media_active\": true")
     assert js.contains("\"media_color\": \"#a1b2c3\"")
     assert js.contains("\"media_title\": \"Track Title\"")
+    assert js.contains("\"media_album\": \"Dream Album\"")
     assert observation_signature(tinted).contains("#a1b2c3")
     let idle: Attunement = apply_media_tint(move tinted, MediaTrack {}, "#ffffff")
     assert idle.media_active
@@ -157,22 +160,51 @@ test "battune: activewindow JSON and mpris destinations parse" {
     assert none.len() == 0u64
 }
 
-test "battune: palette parse and Ink Field SVG generation" {
+test "battune: palette parse and DreamPeace Ink Field SVG generation" {
     let pal: PaletteColors = parse_palette("{\"bg\":\"#0a0909\",\"accent\":\"#dc1f3a\",\"accent_text\":\"#ff5e70\",\"fg\":\"#f2e4e0\",\"border\":\"#574f4e\"}")
     assert pal.bg == "#0a0909"
     assert pal.accent == "#dc1f3a"
     assert pal.accent_text == "#ff5e70"
+    assert mix_hex("#000000", "#ffffff", 0.5) == "#808080"
     let a: Attunement = build_attunement(.DeepWork, false, .Calm, 14u64, 20261228u64, true, 1000u64)
     let svg: str = build_svg(a, pal)
     assert svg.contains("<svg xmlns=")
     assert svg.contains("width=\"3440\"")
+    assert svg.contains("fill=\"url(#sky)\"")
+    assert svg.contains("fill=\"url(#suncore)\"")
+    assert svg.contains("filter=\"url(#grain)\"")
     assert svg.contains("<circle ")
-    assert svg.contains("<path d=\"M")
-    assert svg.contains("fill=\"url(#glow)\"")
-    assert svg.contains("#dc1f3a")
+    assert svg.contains("#e9f2f7")
+    assert !svg.contains("<path d=\"M")
     let b: Attunement = build_attunement(.Build, false, .Lit, 14u64, 20261228u64, true, 1000u64)
     let svg2: str = build_svg(b, pal)
     assert svg2 != svg
+    assert svg2.contains("<path d=\"M")
+    assert svg2.contains("#e2702c")
+    let off: Attunement = build_attunement(.Night, false, .Auto, 14u64, 20261228u64, false, 1000u64)
+    let svg3: str = build_svg(off, pal)
+    assert svg3.contains("#dc1f3a")
+}
+
+test "battune: DreamPeace looks follow album, context and mood" {
+    let pal: PaletteColors = parse_palette("{\"bg\":\"#0a0909\",\"accent\":\"#dc1f3a\",\"accent_text\":\"#ff5e70\"}")
+    assert look_by_id(6i32).name == "dawn-shifter"
+    assert album_look_id("Snow Day") == 3i32
+    assert album_look_id("Harmonic Dharma") == 2i32
+    let base: Attunement = build_attunement(.Listening, true, .Auto, 14u64, 20261228u64, true, 1000u64)
+    let t: MediaTrack = parse_track("a{sv} 2 \"xesam:artist\" s \"Dreampeace\" \"xesam:album\" s \"Sky Gods\"", "s \"Playing\"", "org.mpris.MediaPlayer2.bamp")
+    let tinted: Attunement = apply_media_tint(move base, t, "#a1b2c3")
+    assert dream_look(tinted, pal).name == "sky-gods"
+    let night: Attunement = build_attunement(.Night, false, .Auto, 14u64, 20261228u64, true, 1000u64)
+    assert dream_look(night, pal).name == "dawn-shifter"
+    let calm: Attunement = build_attunement(.DeepWork, false, .Calm, 14u64, 20261228u64, true, 1000u64)
+    assert dream_look(calm, pal).name == "space-oyster"
+    let low: Attunement = build_attunement(.Listening, false, .Low, 14u64, 20261228u64, true, 1000u64)
+    assert dream_look(low, pal).name == "tryptophan"
+    let lit: Attunement = build_attunement(.General, false, .Lit, 14u64, 20261228u64, true, 1000u64)
+    assert dream_look(lit, pal).name == "beautiful-day"
+    let off: Attunement = build_attunement(.Build, false, .Auto, 14u64, 20261228u64, false, 1000u64)
+    assert dream_look(off, pal).name == "theme"
 }
 
 test "battune: solar elevation and slow sky drift" {
@@ -203,4 +235,17 @@ test "battune: solar elevation and slow sky drift" {
     let js: str = attunement_json(a, "test", "/tmp/x.png")
     assert js.contains("\"sky_elevation\": 3.0")
     assert js.contains("\"sky_warmth\":")
+}
+
+test "battune: activity changes energy and sound but not color" {
+    let a: Attunement = context_base(.DeepWork)
+    let b: Attunement = context_base(.Listening)
+    let c: Attunement = context_base(.Gaming)
+    assert a.warmth == b.warmth && b.warmth == c.warmth
+    assert a.saturation == b.saturation && b.saturation == c.saturation
+    assert a.lightness == b.lightness && b.lightness == c.lightness
+    assert a.accent_shift == b.accent_shift && b.accent_shift == c.accent_shift
+    assert a.accent_saturation == b.accent_saturation && b.accent_saturation == c.accent_saturation
+    assert a.energy != b.energy && b.pulse != c.pulse
+    assert c.sound_transpose == -3
 }

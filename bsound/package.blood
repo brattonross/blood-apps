@@ -1,11 +1,17 @@
 Package {
-    name: "bchime"
+    name: "bsound"
     version: "0.1.0"
-    entry: "bchime.main"
+    entry: "bsound.main"
     caps: [.Fs, .Process, .Env, .Clock, .Stdio]
     test_caps: [.Fs, .Process, .Env, .Clock, .Stdio]
-    deps: [Dep { name: "audio.sfx", source: .Blood, caps: [.Fs] }]
-    grants: [Grant { via: ["audio.sfx", "audio"], caps: [.Fs] }]
+    deps: [
+        Dep { name: "audio", source: .Blood }
+        Dep { name: "audio.sfx", source: .Blood, caps: [.Fs] }
+        Dep {
+            name: "sounds"
+            source: .Git { url: "https://github.com/anomalyco/blood-sound.git", tag: "v0.3.0", path: "pkg/sounds" }
+        }
+    ]
     ffi: Ffi {
         symbols: ["bplay_pcm_*"]
         linux: Link {

@@ -1,0 +1,28 @@
+Package {
+    name: "bperimeter"
+    version: "0.1.0"
+    entry: "bperimeter.main"
+    caps: [.Fs, .Env, .Clock, .Stdio]
+    test_caps: [.Fs, .Env, .Clock, .Stdio]
+    ffi: Ffi {
+        symbols: ["bp_*"]
+        linux: Link {
+            c_sources: ["bperimeter_shim.c"]
+            c_flags: [
+                "-std=c11", "-Wall", "-Wextra", "-Wno-deprecated-declarations",
+                "-I/usr/include/gtk4-layer-shell", "-I/usr/include/gtk-4.0",
+                "-I/usr/include/pango-1.0", "-I/usr/include/fribidi", "-I/usr/include/harfbuzz",
+                "-I/usr/include/gdk-pixbuf-2.0", "-I/usr/include/glycin-2", "-I/usr/include/cairo",
+                "-I/usr/include/freetype2", "-I/usr/include/libpng16", "-I/usr/include/pixman-1",
+                "-I/usr/include/graphene-1.0", "-I/usr/lib/graphene-1.0/include",
+                "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include",
+                "-I/usr/include/libmount", "-I/usr/include/blkid", "-I/usr/include/sysprof-6"
+            ]
+            libs: [
+                "gtk4-layer-shell", "gtk-4", "pangocairo-1.0", "pango-1.0",
+                "harfbuzz", "gdk_pixbuf-2.0", "cairo-gobject", "cairo",
+                "graphene-1.0", "gio-2.0", "gobject-2.0", "glib-2.0", "m"
+            ]
+        }
+    }
+}

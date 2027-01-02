@@ -1,0 +1,33 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "audio"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:840eb8a2428444a7eb2651282bc2c9d249ab80c80c6b006813ca2a47d1786e0c"
+      path: "pkg/audio"
+    }
+    LockedDep {
+      name: "audio.sfx"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:0689aac996a64f030a75510e5315558e91f7a2322eab6bce32d697e946be0a3b"
+      path: "pkg/audio/sfx"
+      deps: ["audio"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "sounds"
+      url: "https://github.com/anomalyco/blood-sound.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "5baacd6ea3c660ea42fb451b1aac41c386c4b39c"
+      hash: "blake3:f3b65771fcf77627872ae541d2a2cf48e4ecaeb2ad53fe4c19ea0e65111115f2"
+      path: "pkg/sounds"
+    }
+  ]
+}

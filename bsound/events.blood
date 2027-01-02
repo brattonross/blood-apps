@@ -1,4 +1,4 @@
-namespace bchime
+namespace bsound
 
 pub struct EventRequest {
     pub cue: str = ""

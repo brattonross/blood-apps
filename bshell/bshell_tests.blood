@@ -13,7 +13,7 @@ priv fn cbuf_text(buf: [u8]) -> str {
 
 test "options and parsers" {
     let o: Options = parse_options([])
-    assert o.error is .None && o.height == 46u32 && o.seconds == 0u64 && !o.print_only
+    assert o.error is .None && o.height == 52u32 && o.seconds == 0u64 && !o.print_only
     assert o.font == "OpenMono 13"
     let p: Options = parse_options(["--height=40", "--font", "Mono 12", "--seconds", "2", "--print"])
     assert p.error is .None && p.height == 40u32 && p.font == "Mono 12" && p.seconds == 2u64 && p.print_only
@@ -120,4 +120,21 @@ test "attunement theme lines feed bar glass state" {
     assert json_bool("{\"enabled\":true}", "enabled") is .Some(true)
     assert json_bool("{\"enabled\":false}", "enabled") is .Some(false)
     assert json_bool("{}", "enabled") is .None
+}
+
+test "agenda parses next and active events" {
+    let text: str = "# comment\n09:30-10:00 Standup\n10:15-12:00 Deep work block\n14:00 Design review\n"
+    let early: AgendaNext = next_agenda_event(text, 9u64 * 60u64)
+    assert early.found && !early.active && early.title == "Standup" && early.start_min == 570u64 && early.end_min == 600u64
+    assert agenda_time_label(early) == "9:30–10:00"
+    let mid: AgendaNext = next_agenda_event(text, 9u64 * 60u64 + 40u64)
+    assert mid.found && mid.active && mid.title == "Standup" && agenda_time_label(mid) == "NOW · 9:30–10:00"
+    let later: AgendaNext = next_agenda_event(text, 13u64 * 60u64)
+    assert later.found && !later.active && later.title == "Design review" && later.start_min == 840u64 && later.end_min == 900u64
+    let done: AgendaNext = next_agenda_event(text, 23u64 * 60u64)
+    assert !done.found
+    assert parse_hhmm("09:30") is .Some(570u64)
+    assert parse_hhmm("24:00") is .None
+    assert parse_hhmm("nope") is .None
+    assert format_hhmm(570u64) == "9:30"
 }

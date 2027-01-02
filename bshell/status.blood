@@ -43,6 +43,15 @@ pub struct PanelState {
     pub deck_open: bool = false,
     pub deck_tab: u32 = 0u32,
     pub session: bool = false,
+    pub overview: bool = false,
+}
+
+pub struct AgendaNext {
+    pub found: bool = false,
+    pub active: bool = false,
+    pub title: str = "",
+    pub start_min: u64 = 0u64,
+    pub end_min: u64 = 0u64,
 }
 
 @derive(Copy)
@@ -598,3 +607,76 @@ pub fn parse_first_u64(text: str) -> Option<u64> {
     parsed
 }
 
+pub fn parse_hhmm(s: str) -> Option<u64> {
+    let t: str = s.trim()
+    if t.len() != 5u64 || t.byte(2) != ':' { return .None }
+    let h: Option<u64> = try { .Some(std.num.parse_u64(t[0..2])?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    let m: Option<u64> = try { .Some(std.num.parse_u64(t[3..5])?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    let hh: u64 = h ?? 99u64
+    let mm: u64 = m ?? 99u64
+    if hh >= 24u64 || mm >= 60u64 { return .None }
+    .Some(hh * 60u64 + mm)
+}
+
+pub fn parse_agenda_line(line: str) -> Option<AgendaNext> {
+    let t: str = line.trim().clone()
+    if t.len() == 0u64 || t.starts_with("#") { return .None }
+    let sp: u64 = t.find(" ") ?? t.len()
+    let times: str = t[0..sp].clone()
+    let title: str = if sp < t.len() { t[sp..t.len()].trim().clone() } else { "" }
+    if title.len() == 0u64 { return .None }
+    let dash: u64 = times.find("-") ?? times.len()
+    let ev: AgendaNext = AgendaNext {}
+    if dash < times.len() {
+        let a: u64 = parse_hhmm(times[0..dash]) ?? return .None
+        let b: u64 = parse_hhmm(times[dash + 1u64..times.len()]) ?? return .None
+        if b <= a { return .None }
+        ev.start_min = a
+        ev.end_min = b
+    } else {
+        let a: u64 = parse_hhmm(times) ?? return .None
+        ev.start_min = a
+        ev.end_min = if a + 60u64 > 1440u64 { 1440u64 } else { a + 60u64 }
+    }
+    ev.title = title
+    ev.found = true
+    .Some(ev)
+}
+
+pub fn next_agenda_event(text: str, now_min: u64) -> AgendaNext {
+    let best: AgendaNext = AgendaNext {}
+    let active: AgendaNext = AgendaNext {}
+    for line in text.lines() {
+        let parsed: Option<AgendaNext> = parse_agenda_line(line)
+        if parsed is .Some(ev) {
+            if now_min >= ev.start_min && now_min < ev.end_min {
+                if !active.found || ev.start_min < active.start_min { active = ev }
+            } else if ev.start_min >= now_min {
+                if !best.found || ev.start_min < best.start_min { best = ev }
+            }
+        }
+    }
+    if active.found {
+        active.active = true
+        return active
+    }
+    best
+}
+
+pub fn format_hhmm(minutes: u64) -> str {
+    let h: u64 = minutes / 60u64
+    let m: u64 = minutes % 60u64
+    if m < 10u64 { "${h}:0${m}" } else { "${h}:${m}" }
+}
+
+pub fn agenda_time_label(ev: AgendaNext) -> str {
+    if !ev.found { return "" }
+    let range: str = "${format_hhmm(ev.start_min)}–${format_hhmm(ev.end_min)}"
+    if ev.active { "NOW · ${range}" } else { range }
+}

@@ -1,6 +1,6 @@
 namespace bshell
 
-pub const VERSION_TRIPLE: str = "0.2.0"
+pub const VERSION_TRIPLE: str = "0.3.0"
 pub const VERSION: str = "bshell ${VERSION_TRIPLE}"
 
 pub const HELP: str = "bshell ${VERSION_TRIPLE} — Wayland layer-shell desktop shell
@@ -9,7 +9,7 @@ usage: bshell [options]
        bshell ipc call TARGET FUNCTION [ARGS...]
 
 options:
-      --height N      bar height in pixels (default: 46)
+      --height N      pill height in pixels (default: 52)
       --font NAME     font family and size (default: OpenMono 13)
       --seconds N     exit after N seconds (0 = run forever)
       --print         print the current status line and exit
@@ -17,13 +17,11 @@ options:
   -v, --version       show the version
 
 ipc targets:
-  calendar toggle|open|close
-  controls toggle|open|close
-  session toggle|open|close
-  media playPause|next|previous
+  bar toggle|show|hide|peek
+  workspace 1..10
+  overview toggle|open|close
   mic toggle
-  weather refresh
-  shell closeAll
+  shell closeAll|reload
 "
 
 priv extern service BShellShim {
@@ -34,12 +32,16 @@ priv extern service BShellShim {
     fn set_submap(handle: std.ffi.MutPtr<u8>, submap: [u8]) = "bsh_set_submap";
     fn set_clock(handle: std.ffi.MutPtr<u8>, clock: [u8], date_header: [u8]) = "bsh_set_clock";
     fn set_battery(handle: std.ffi.MutPtr<u8>, visible: i32, icon: [u8], text: [u8]) = "bsh_set_battery";
-    fn set_panels(handle: std.ffi.MutPtr<u8>, deck_open: i32, deck_tab: i32, session: i32) = "bsh_set_panels";
+    fn set_panels(handle: std.ffi.MutPtr<u8>, deck_open: i32, deck_tab: i32, session: i32, overview: i32) = "bsh_set_panels";
+    fn set_ambient(handle: std.ffi.MutPtr<u8>, clock: [u8], date: [u8], next_meta: [u8], next_title: [u8], next_state: i32, tasks: i32, task_title: [u8], context: [u8], mood: [u8]) = "bsh_set_ambient";
+    fn set_media_playing(handle: std.ffi.MutPtr<u8>, playing: i32) = "bsh_set_media_playing";
     fn set_weather(handle: std.ffi.MutPtr<u8>, icon: [u8], temp: [u8], desc: [u8], high: [u8], low: [u8], rain: [u8], sunrise: [u8], sunset: [u8], daylight: [u8]) = "bsh_set_weather";
     fn set_audio(handle: std.ffi.MutPtr<u8>, volume: i32, muted: i32, mic_muted: i32) = "bsh_set_audio";
     fn set_wifi(handle: std.ffi.MutPtr<u8>, exists: i32, on: i32, text: [u8]) = "bsh_set_wifi";
     fn set_tailscale(handle: std.ffi.MutPtr<u8>, ready: i32, up: i32, state: i32, text: [u8]) = "bsh_set_tailscale";
     fn set_system(handle: std.ffi.MutPtr<u8>, cpu: [u8], mem: [u8], temp: [u8]) = "bsh_set_system";
+    fn set_scene(handle: std.ffi.MutPtr<u8>, tempo: f64, heat: f64, horizon: f64, pressure: f64, idle: f64) = "bsh_set_scene";
+    fn rim_pulse(handle: std.ffi.MutPtr<u8>, strength: f64, ok: i32) = "bsh_rim_pulse";
     fn poll_event(handle: std.ffi.MutPtr<u8>) -> i64 = "bsh_poll_event";
     fn spawn_async(cmd: [u8]) = "bsh_spawn_async";
     fn ipc_send(msg: [u8]) -> i32 = "bsh_ipc_send";
@@ -48,7 +50,7 @@ priv extern service BShellShim {
 }
 
 pub struct Options {
-    pub height: u32 = 46u32,
+    pub height: u32 = 52u32,
     pub font: str = "OpenMono 13",
     pub seconds: u64 = 0u64,
     pub print_only: bool = false,
@@ -66,10 +68,18 @@ pub struct RuntimeState {
     pub palette_text: str = "",
     pub attune_text: str = "",
     pub motion_text: str = "",
+    pub glow_key: str = "",
     pub weather_cache: str = "",
     pub home: str = "",
     pub cpu_prev: CpuSample = CpuSample {},
     pub have_cpu: bool = false,
+    pub last_scene_pulse_seq: u64 = 0u64,
+    pub chimes_text: str = "",
+    pub chimes_on: bool = false,
+    pub scene_seen: bool = false,
+    pub last_focus: bool = false,
+    pub last_idle: bool = false,
+    pub last_horizon: bool = false,
 }
 
 pub fn parse_options(words: [str]) -> Options {
@@ -219,11 +229,13 @@ fn send_weather(handle: std.ffi.MutPtr<u8>, w: Weather) needs { BShellShim } {
     BShellShim.set_weather(handle, ib.view_of(), tb.view_of(), db.view_of(), hb.view_of(), lb.view_of(), rb.view_of(), srb.view_of(), ssb.view_of(), dlb.view_of())
 }
 
-fn update_hypr(handle: std.ffi.MutPtr<u8>) needs { std.sys.Process, BShellShim } {
+fn update_hypr(handle: std.ffi.MutPtr<u8>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, BShellShim } {
     let active: u64 = parse_workspace_id(run_capture("hyprctl", ["activeworkspace"]))
     let mask: str = parse_workspace_mask(run_capture("hyprctl", ["workspaces"]))
     let mb: Vec<u8> = std.bytes.of_str(mask)
     BShellShim.set_workspaces(handle, active.to_i32(), mb.view_of())
+    let ws_path: str = "${home_env()}/.cache/bscene/workspace"
+    let _wrote_ws: bool = try { std.sys.write_text(ws_path, "workspace=${active}\n")?; true } catch { std.sys.IoError { .. } => false }
     let submap: str = parse_submap(run_capture("hyprctl", ["submap"]))
     let sb: Vec<u8> = std.bytes.of_str(submap)
     BShellShim.set_submap(handle, sb.view_of())
@@ -234,6 +246,38 @@ fn update_clock(handle: std.ffi.MutPtr<u8>) needs { std.sys.Clock, BShellShim } 
     let cb: Vec<u8> = std.bytes.of_str(bar_clock)
     let db: Vec<u8> = std.bytes.of_str(date_header)
     BShellShim.set_clock(handle, cb.view_of(), db.view_of())
+}
+
+fn hm_date() -> (str, str) needs { std.sys.Clock } {
+    let now: std.time.Timestamp = std.sys.Clock.wall()
+    let dt_res: Result<std.time.DateTime, std.sys.IoError> = try { .Ok(std.time.local(now)?) } catch { e => .Err(e) }
+    match dt_res {
+        .Ok(dt) => (std.time.format_civil(dt, "%H:%M"), std.time.format_civil(dt, "%A, %e %B")),
+        .Err(_) => ("", ""),
+    }
+}
+
+fn update_ambient(handle: std.ffi.MutPtr<u8>, st: RuntimeState) needs { std.sys.Fs, std.sys.Clock, BShellShim } {
+    let (hm, date_header) = hm_date()
+    let agenda_text: str = read_opt_text("${st.home}/.config/bscene/agenda") ?? ""
+    let now_min: u64 = parse_hhmm(hm) ?? 0u64
+    let ev: AgendaNext = next_agenda_event(agenda_text, now_min)
+    let next_meta: str = if ev.found { agenda_time_label(ev) } else { "" }
+    let next_title: str = if ev.found { ev.title } else { "Nothing scheduled" }
+    let next_state: i32 = if ev.active { 2i32 } else if ev.found { 1i32 } else { 0i32 }
+    let state_text: str = read_opt_text("${st.home}/.cache/bscene/state") ?? ""
+    let tasks: u64 = scene_u64(state_text, "tasks", 0u64)
+    let task_title: str = scene_text(state_text, "task_title")
+    let context: str = scene_text(state_text, "context")
+    let mood: str = scene_text(state_text, "mood")
+    let cb: Vec<u8> = std.bytes.of_str(hm)
+    let db: Vec<u8> = std.bytes.of_str(date_header)
+    let nmb: Vec<u8> = std.bytes.of_str(next_meta)
+    let ntb: Vec<u8> = std.bytes.of_str(next_title)
+    let ttb: Vec<u8> = std.bytes.of_str(task_title)
+    let ctb: Vec<u8> = std.bytes.of_str(context)
+    let mdb: Vec<u8> = std.bytes.of_str(mood)
+    BShellShim.set_ambient(handle, cb.view_of(), db.view_of(), nmb.view_of(), ntb.view_of(), next_state, tasks.to_i32(), ttb.view_of(), ctb.view_of(), mdb.view_of())
 }
 
 fn update_audio(handle: std.ffi.MutPtr<u8>) needs { std.sys.Process, BShellShim } {
@@ -287,22 +331,120 @@ fn update_palette(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.
     let text: str = read_opt_text("${st.home}/.config/theme/palette.json") ?? ""
     let attune: str = read_opt_text("${st.home}/.config/theme/attunement.json") ?? ""
     let motion: str = read_opt_text("${st.home}/.config/theme/reduced-motion") ?? "off"
-    if text == st.palette_text && attune == st.attune_text && motion == st.motion_text { return }
+    let chimes: str = read_opt_text("${st.home}/.config/theme/transition-chimes") ?? "on"
+    let rim_raw: str = read_opt_text("${st.home}/.config/hypr/glow-rim-hex") ?? ""
+    let sun_raw: str = read_opt_text("${st.home}/.config/hypr/glow-sun-hex") ?? ""
+    let bloom_raw: str = read_opt_text("${st.home}/.config/hypr/glow-bloom-hex") ?? ""
+    let rim: str = rim_raw.trim().clone()
+    let sun: str = sun_raw.trim().clone()
+    let bloom: str = bloom_raw.trim().clone()
+    let glow_key: str = "${rim}|${sun}|${bloom}"
+    if text == st.palette_text && attune == st.attune_text && motion == st.motion_text && chimes == st.chimes_text && glow_key == st.glow_key { return }
     let pal: Palette = parse_palette(text)
     st.palette_text = text
     st.attune_text = attune.clone()
     st.motion_text = motion.clone()
+    st.chimes_text = chimes.clone()
+    st.chimes_on = parse_motion_flag(chimes)
+    st.glow_key = glow_key.clone()
     let reduced: str = if parse_motion_flag(motion) { "1" } else { "0" }
-    let theme_text: str = "${palette_theme_text(pal)}${attunement_theme_lines(attune)}reduced=${reduced}\n"
+    let glow_lines: str = "glow_rim=#${rim}\nglow_sun=#${sun}\nglow_bloom=#${bloom}\n"
+    let theme_text: str = "${palette_theme_text(pal)}${attunement_theme_lines(attune)}${glow_lines}reduced=${reduced}\n"
     let tb: Vec<u8> = std.bytes.of_str(theme_text)
     BShellShim.set_theme(handle, tb.view_of())
+}
+
+fn scene_f64(text: str, key: str, fallback: f64) -> f64 {
+    let pat: str = "${key}="
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return fallback }
+    let start: u64 = pos + pat.len()
+    let n: u64 = text.len()
+    let end_pos: u64 = text.find_from("\n", start) ?? n
+    let raw: str = text[start..end_pos].trim()
+    if raw.len() == 0u64 { return fallback }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(raw)?) } catch { std.Malformed { .. } => .None }
+    match parsed {
+        .Some(v) => if std.f64.is_finite(v) { v } else { fallback },
+        .None => fallback,
+    }
+}
+
+fn scene_u64(text: str, key: str, fallback: u64) -> u64 {
+    let pat: str = "${key}="
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return fallback }
+    let start: u64 = pos + pat.len()
+    let n: u64 = text.len()
+    let end_pos: u64 = text.find_from("\n", start) ?? n
+    let raw: str = text[start..end_pos].trim()
+    if raw.len() == 0u64 { return fallback }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed ?? fallback
+}
+
+fn scene_text(text: str, key: str) -> str {
+    let pat: str = "${key}="
+    let pos: u64 = text.find(pat) ?? text.len()
+    if pos >= text.len() { return "" }
+    let start: u64 = pos + pat.len()
+    let n: u64 = text.len()
+    let end_pos: u64 = text.find_from("\n", start) ?? n
+    text[start..end_pos].trim().clone()
+}
+
+fn update_scene(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Fs, std.sys.Env, BShellShim } {
+    let text: str = read_opt_text("${home_env()}/.cache/bscene/state") ?? ""
+    let tempo: f64 = scene_f64(text, "tempo", 1.0)
+    let heat: f64 = scene_f64(text, "heat", 0.0)
+    let horizon: f64 = scene_f64(text, "horizon", 0.0)
+    let pressure: f64 = scene_f64(text, "pressure", 0.0)
+    let idle: f64 = scene_f64(text, "idle", 0.0)
+    BShellShim.set_scene(handle, tempo, heat, horizon, pressure, idle)
+    let ctx: str = scene_text(text, "context")
+    let focus_now: bool = ctx == "deep-work" || ctx == "listening"
+    let idle_now: bool = idle >= 0.55
+    let horizon_now: bool = horizon >= 0.35 || scene_u64(text, "meeting", 0u64) == 1u64
+    if !st.scene_seen && text.len() > 0u64 {
+        st.scene_seen = true
+        st.last_focus = focus_now
+        st.last_idle = idle_now
+        st.last_horizon = horizon_now
+    } else if st.chimes_on {
+        if focus_now && !st.last_focus { spawn_async_cmd("bsound play focus_in --gain 0.45 >/dev/null 2>&1 &") }
+        else if !focus_now && st.last_focus { spawn_async_cmd("bsound play focus_out --gain 0.45 >/dev/null 2>&1 &") }
+        if idle_now && !st.last_idle { spawn_async_cmd("bsound play idle_in --gain 0.45 >/dev/null 2>&1 &") }
+        else if !idle_now && st.last_idle { spawn_async_cmd("bsound play idle_out --gain 0.45 >/dev/null 2>&1 &") }
+        if horizon_now && !st.last_horizon { spawn_async_cmd("bsound play horizon --gain 0.45 >/dev/null 2>&1 &") }
+        st.last_focus = focus_now
+        st.last_idle = idle_now
+        st.last_horizon = horizon_now
+    } else {
+        st.last_focus = focus_now
+        st.last_idle = idle_now
+        st.last_horizon = horizon_now
+    }
+    let pulse_text: str = read_opt_text("${home_env()}/.cache/bscene/pulse") ?? ""
+    let seq: u64 = scene_u64(pulse_text, "seq", 0u64)
+    if seq > 0u64 && seq != st.last_scene_pulse_seq {
+        st.last_scene_pulse_seq = seq
+        let strength: f64 = scene_f64(pulse_text, "strength", 0.75)
+        let kind: str = scene_text(pulse_text, "kind")
+        let ok: i32 = if kind == "fail" { 0i32 } else { 1i32 }
+        BShellShim.rim_pulse(handle, strength, ok)
+    } else if seq > st.last_scene_pulse_seq {
+        st.last_scene_pulse_seq = seq
+    }
 }
 
 fn mpris_player_props(dest: str) -> str needs { std.sys.Process } {
     run_capture("busctl", ["--user", "get-property", dest.clone(), "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"])
 }
 
-fn update_media(mut st: RuntimeState) needs { std.sys.Process } {
+fn update_media(handle: std.ffi.MutPtr<u8>, mut st: RuntimeState) needs { std.sys.Process, BShellShim } {
     let chosen: str = ""
     let chosen_props: str = ""
     let cached_valid: bool = false
@@ -351,12 +493,14 @@ fn update_media(mut st: RuntimeState) needs { std.sys.Process } {
     if chosen.len() == 0u64 {
         st.media_dest = ""
         st.last_media_playing = false
+        BShellShim.set_media_playing(handle, 0i32)
         return
     }
     let pl: Vec<str> = chosen_props.lines()
     let status: str = if pl.len() > 0u64 { pl[0].clone() } else { "" }
     st.media_dest = chosen
     st.last_media_playing = status.contains("Playing")
+    BShellShim.set_media_playing(handle, if st.last_media_playing { 1i32 } else { 0i32 })
 }
 
 fn read_cpu_temp() -> str needs { std.sys.Fs } {
@@ -376,7 +520,7 @@ fn read_cpu_temp() -> str needs { std.sys.Fs } {
     fallback
 }
 
-fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut weather_refresh: bool) needs { std.sys.Process, BShellShim } {
+fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut weather_refresh: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env, BShellShim } {
     let action: i64 = raw / 1000i64
     let value: i32 = (raw % 1000i64).to_i32()
     if action == 1i64 {
@@ -385,6 +529,7 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
     } else if action == 2i64 {
         st.panels.deck_open = false
         st.panels.session = false
+        st.panels.overview = false
     } else if action == 3i64 {
         if st.panels.deck_open && st.panels.deck_tab == 0u32 {
             st.panels.deck_open = false
@@ -392,11 +537,13 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
             st.panels.deck_open = true
             st.panels.deck_tab = 0u32
             st.panels.session = false
+            st.panels.overview = false
         }
     } else if action == 4i64 {
         st.panels.deck_open = true
         st.panels.deck_tab = 0u32
         st.panels.session = false
+        st.panels.overview = false
     } else if action == 5i64 {
         if st.panels.deck_open && st.panels.deck_tab == 0u32 { st.panels.deck_open = false }
     } else if action == 6i64 {
@@ -411,16 +558,19 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
         st.panels.deck_open = true
         st.panels.deck_tab = 1u32
         st.panels.session = false
+        st.panels.overview = false
     } else if action == 8i64 {
         if st.panels.deck_open && st.panels.deck_tab != 0u32 { st.panels.deck_open = false }
     } else if action == 9i64 {
         if st.panels.session { st.panels.session = false } else {
             st.panels.session = true
             st.panels.deck_open = false
+            st.panels.overview = false
         }
     } else if action == 10i64 {
         st.panels.session = true
         st.panels.deck_open = false
+        st.panels.overview = false
     } else if action == 11i64 {
         st.panels.session = false
     } else if action == 12i64 {
@@ -438,7 +588,7 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
             let _ = run_capture("gdbus", ["call", "--session", "--dest", st.media_dest.clone(), "--object-path", "/org/mpris/MediaPlayer2", "--method", "org.mpris.MediaPlayer2.Player.${method}"])
         }
     } else if action == 20i64 {
-        if value == 1i32 { spawn_async_cmd("hyprlock") }
+        if value == 1i32 { spawn_async_cmd("/home/ross/.config/hypr/scripts/hyprlock-sound.sh") }
         else if value == 2i32 { spawn_async_cmd("hyprctl dispatch 'hl.dsp.exit()'") }
         else if value == 3i32 { spawn_async_cmd("systemctl suspend") }
         else if value == 4i32 { spawn_async_cmd("systemctl reboot") }
@@ -448,10 +598,25 @@ fn handle_event(mut st: RuntimeState, handle: std.ffi.MutPtr<u8>, raw: i64, mut 
         st.panels.deck_open = true
         st.panels.deck_tab = if value <= 0i32 { 0u32 } else { 1u32 }
         st.panels.session = false
+        st.panels.overview = false
     } else if action == 22i64 {
         st.panels.deck_open = false
     } else if action == 23i64 {
         update_hypr(handle)
+    } else if action == 24i64 {
+        if st.panels.overview {
+            st.panels.overview = false
+        } else {
+            st.panels.overview = true
+            st.panels.deck_open = false
+            st.panels.session = false
+        }
+    } else if action == 25i64 {
+        st.panels.overview = true
+        st.panels.deck_open = false
+        st.panels.session = false
+    } else if action == 26i64 {
+        st.panels.overview = false
     }
 }
 
@@ -541,16 +706,20 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
         },
     }
     let st: RuntimeState = RuntimeState { home: home.clone(), weather_cache: "${rt}/bshell-weather.json" }
+    let start_pulse: str = read_opt_text("${home}/.cache/bscene/pulse") ?? ""
+    st.last_scene_pulse_seq = scene_u64(start_pulse, "seq", 0u64)
     update_palette(handle, mut st)
+    update_scene(handle, mut st)
     update_hypr(handle)
     update_clock(handle)
     update_audio(handle)
     update_tailscale(handle)
     update_wifi(handle, mut st)
-    update_media(mut st)
+    update_media(handle, mut st)
     update_system(handle, mut st)
-    trigger_weather_fetch(st)
-    BShellShim.set_panels(handle, 0i32, 0i32, 0i32)
+    update_ambient(handle, st)
+    update_weather_cache(handle, mut st)
+    BShellShim.set_panels(handle, 0i32, 0i32, 0i32, 0i32)
 
     let start: u64 = std.perf.now_ns()
     let limit_ns: u64 = o.seconds * 1_000_000_000u64
@@ -562,7 +731,7 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
     let next_tailscale: u64 = start + 15_000_000_000u64
     let next_wifi: u64 = start + 2_300_000_000u64
     let next_system: u64 = start + 700_000_000u64
-    let next_weather: u64 = std.perf.now_ns() + 900_000_000_000u64
+    let next_scene: u64 = start + 400_000_000u64
     let running: bool = true
     while running {
         if BShellShim.pump(handle) == 0i32 {
@@ -580,20 +749,19 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
             if raw == 0i64 { break }
             handle_event(mut st, handle, raw, mut weather_refresh)
         }
-        if weather_refresh {
-            trigger_weather_fetch(st)
-            next_weather = now + 900_000_000_000u64
-        }
+        if weather_refresh { }
         BShellShim.set_panels(handle,
             if st.panels.deck_open { 1i32 } else { 0i32 },
             if st.panels.deck_open { st.panels.deck_tab.to_i32() } else { 0i32 },
-            if st.panels.session { 1i32 } else { 0i32 })
+            if st.panels.session { 1i32 } else { 0i32 },
+            if st.panels.overview { 1i32 } else { 0i32 })
         if BShellShim.pump(handle) == 0i32 {
             running = false
             break
         }
         if now >= next_clock {
             update_clock(handle)
+            update_ambient(handle, st)
             next_clock = now + 1_000_000_000u64
         }
         if now >= next_hypr {
@@ -605,7 +773,7 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
             next_audio = now + 500_000_000u64
         }
         if now >= next_media {
-            update_media(mut st)
+            update_media(handle, mut st)
             let media_delay: u64 = if st.media_dest.len() > 0u64 && st.last_media_playing { 500_000_000u64 } else if st.media_dest.len() > 0u64 { 1_000_000_000u64 } else { 1_500_000_000u64 }
             next_media = now + media_delay
         }
@@ -621,16 +789,16 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
             update_system(handle, mut st)
             next_system = now + 2_000_000_000u64
         }
+        if now >= next_scene {
+            update_scene(handle, mut st)
+            next_scene = now + 500_000_000u64
+        }
         if now >= next_slow {
             update_weather_cache(handle, mut st)
             update_palette(handle, mut st)
             next_slow = now + 2_000_000_000u64
         }
-        if now >= next_weather {
-            trigger_weather_fetch(st)
-            next_weather = now + 900_000_000_000u64
-        }
-        std.sys.Clock.sleep(std.time.nanos(8_000_000u64))
+        std.sys.Clock.sleep(std.time.nanos(16_000_000u64))
     }
     BShellShim.destroy(handle)
     0u8

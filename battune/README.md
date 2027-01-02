@@ -3,9 +3,12 @@
 Attunement: a Blood daemon and CLI that reads what you are doing (active window, music,
 time of day, manual mood wheel) and writes a small state that drives:
 
-- **Ink Field wallpaper** — a slow generative SVG/PNG with topographic contours, breathing
-  rings, a pulsing accent glow, grain, and the Blood drop mark, rendered at 3440x1440 with
-  `pkg/noise` and `rsvg-convert`.
+- **Ink Field wallpaper** — a still DreamPeace-style soft-focus scene rendered as an SVG/PNG
+  at 3440x1440 with `rsvg-convert`: blurred gradient sky, one defocused sun with halo and
+  streak, a wide horizon glow, seeded drifting-bokeh discs (a few hexagonal), a soft wash,
+  vignette and grain. Each look (Tryptophan, Space Oyster, Snow Day, Sky Gods, Pond Skimmer,
+  Dawn Shifter, Beautiful Day) follows context, mood and, while Dreampeace is playing, the
+  album; the same look is animated by `bwall`.
 - **Circadian sky drift** — solar elevation from `lat`/`lon` in `~/.config/theme/daylight.json`
   adds a slow, quantized offset: warm golden-hour shift near sunrise/sunset, cooler dimmer
   night, neutral crisp daylight. Sky buckets are coarse enough that theme re-renders only
@@ -26,13 +29,14 @@ time of day, manual mood wheel) and writes a small state that drives:
   the Steam client itself is treated as a normal app rather than a game. On daemon restart,
   the existing context from `attunement.json` seeds the state machine so the theme does not
   flicker back to general.
-- **Ink & Ember sound** — `bchime` reads `sound_gain`, `sound_transpose`, and `sound_muted`
-  from the same state to duck cues while music plays or while gaming.
+- **Ink & Ember sound** — `bsound` reads `sound_gain`, `sound_transpose`, and `sound_muted`
+  from the same state; cues keep a steady gain across contexts and media instead of ducking.
 - **Album-art accent tinting** — while an MPRIS player is playing, the daemon reads the
   track metadata, runs `~/.config/hypr/scripts/media-tint.py` to extract a usable dominant
   colour from the album art (local files, cached remote art, or a stable title-based
-  fallback), and records `media_active`, `media_color`, `media_title` and `media_artist`
-  in the Attunement state. `theme-engine.py` blends that tint into the background, surface
+  fallback), and records `media_active`, `media_color`, `media_title`, `media_artist` and
+  `media_album` in the Attunement state. The album lets the Ink Field switch to the matching
+  DreamPeace look when Dreampeace plays. `theme-engine.py` blends that tint into the background, surface
   and accent while keeping every contrast floor intact; the tint fades back when playback
   stops or pauses. Colour results are cached in `~/.cache/attunement/art-colors.json`.
 
@@ -51,7 +55,7 @@ State lives in `~/.config/theme/attunement.json` (including solar sky drift and 
 tint fields); the manual mood in
 `~/.config/theme/attunement-mood`; enable/disable in `~/.config/theme/attunement-enabled`.
 The generated wallpaper is `~/Pictures/wallpapers/attunement/inkfield.png`.
-When `binkfield.service` is running, its animated liquid layer reads the same
+When `bwall.service` is running, its animated DreamPeace layer reads the same
 palette and Attunement state and renders over the static PNG (which remains as
 a fallback if the animated layer is stopped).
 

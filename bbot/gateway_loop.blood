@@ -104,7 +104,7 @@ fn decode_gateway_text(text: str) -> Option<Frame> needs { std.sys.Stdio } {
 }
 
 fn send_gateway_text(mut conn: http.WsConn, text: str) -> Result<(), http.WsConnError>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let deadline: u64 = http.read_deadline(std.sys.Clock.now(), SEND_TIMEOUT_MS)
     try {
         conn.send_text(text, deadline)?
@@ -122,7 +122,7 @@ fn run_connection(
     watcher: std.sys.SignalWatcher,
     stop: Atomic<bool>,
 ) -> ConnOutcome
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, tls.Tls } {
     let runtime = ConnRuntime {}
     let outcome: ConnOutcome = ConnOutcome.Shutdown
     let done: bool = false
@@ -342,6 +342,7 @@ fn run_gateway_inner(
         std.sys.Stdio,
         std.sys.Signals,
         http.HostLookup,
+        tls.Tls,
     } {
     let session = GatewaySession.new()
     loop {
@@ -416,6 +417,7 @@ pub fn run_gateway(
         std.sys.Stdio,
         std.sys.Signals,
         http.HostLookup,
+        tls.Tls,
     } {
     let outcome: GatewayExit = run_gateway_inner(sink, config, watcher, stop)
     std.sync.Sink.close(sink)

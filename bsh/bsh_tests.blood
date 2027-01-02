@@ -126,6 +126,11 @@ test "bsh: env unquote and job helpers" {
     assert unquote_sh_value("'it'\\''s'") == "it's"
     assert parse_job_arg(["fg", "%3"]) == 3i32
     assert parse_job_arg(["fg"]) == 0i32
+    assert parse_job_arg(["fg", "%+"]) == 0i32
+    assert parse_job_arg(["fg", "%%"]) == 0i32
+    assert parse_job_arg(["fg", "%-"]) == -1i32
+    assert parse_job_arg(["fg", "%0"]) == -2i32
+    assert parse_job_arg(["fg", "%nope"]) == -2i32
     assert base_name("/usr/bin/nvim") == "nvim"
     assert skip_chime_name("nvim")
     assert !skip_chime_name("make")

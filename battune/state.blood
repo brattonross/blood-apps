@@ -48,12 +48,14 @@ pub struct Attunement {
     pub media_color: str = ""
     pub media_title: str = ""
     pub media_artist: str = ""
+    pub media_album: str = ""
 }
 
 pub struct MediaTrack {
     pub playing: bool = false
     pub title: str = ""
     pub artist: str = ""
+    pub album: str = ""
     pub art: str = ""
     pub dest: str = ""
 }
@@ -160,92 +162,51 @@ pub fn context_base(c: Context) -> Attunement {
         .DeepWork => Attunement {
             context: c,
             energy: 0.22,
-            warmth: -0.10,
-            saturation: 1.18,
-            lightness: -0.02,
-            accent_shift: 170.0,
-            accent_saturation: 1.05,
             pulse: 0.14,
-            sound_gain: 0.55,
+            sound_gain: 0.80,
         },
         .Build => Attunement {
             context: c,
             energy: 0.72,
-            warmth: 0.20,
-            saturation: 1.12,
-            lightness: 0.01,
-            accent_shift: 63.0,
-            accent_saturation: 1.10,
             pulse: 0.58,
-            sound_gain: 0.88,
+            sound_gain: 0.80,
         },
         .Listening => Attunement {
             context: c,
             energy: 0.45,
-            warmth: 0.08,
-            saturation: 1.15,
-            lightness: 0.0,
-            accent_shift: -50.0,
-            accent_saturation: 1.05,
             pulse: 0.46,
-            sound_gain: 0.34,
+            sound_gain: 0.80,
         },
         .Browsing => Attunement {
             context: c,
             energy: 0.34,
-            warmth: 0.08,
-            saturation: 1.10,
-            lightness: 0.01,
-            accent_shift: 126.0,
-            accent_saturation: 1.05,
             pulse: 0.24,
-            sound_gain: 0.62,
+            sound_gain: 0.80,
         },
         .Gaming => Attunement {
             context: c,
             energy: 0.62,
-            warmth: -0.30,
-            saturation: 1.15,
-            lightness: -0.04,
-            accent_shift: 28.0,
-            accent_saturation: 1.10,
             pulse: 0.32,
-            sound_gain: 0.0,
+            sound_gain: 0.80,
             sound_transpose: -3,
-            sound_muted: true,
         },
         .Night => Attunement {
             context: c,
             energy: 0.14,
-            warmth: -0.26,
-            saturation: 0.95,
-            lightness: -0.08,
-            accent_shift: -110.0,
-            accent_saturation: 0.95,
             pulse: 0.10,
-            sound_gain: 0.22,
+            sound_gain: 0.80,
             sound_transpose: -2,
         },
         .Idle => Attunement {
             context: c,
             energy: 0.10,
-            warmth: 0.0,
-            saturation: 0.92,
-            lightness: -0.04,
-            accent_shift: -157.0,
-            accent_saturation: 0.90,
             pulse: 0.08,
-            sound_gain: 0.40,
+            sound_gain: 0.80,
             sound_transpose: -1,
         },
         .General => Attunement {
             context: c,
             energy: 0.40,
-            warmth: 0.0,
-            saturation: 1.05,
-            lightness: 0.0,
-            accent_shift: 48.0,
-            accent_saturation: 0.62,
             pulse: 0.30,
             sound_gain: 0.80,
         },
@@ -261,7 +222,6 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.pulse = a.pulse * 0.55
             a.warmth = a.warmth - 0.08
             a.lightness = a.lightness + 0.005
-            a.sound_gain = a.sound_gain * 0.88
             a.sound_transpose = a.sound_transpose - 1
             a.energy = a.energy - 0.05
         },
@@ -271,7 +231,6 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.warmth = a.warmth - 0.04
             a.accent_shift = a.accent_shift - 2.0
             a.lightness = a.lightness - 0.01
-            a.sound_gain = a.sound_gain * 0.78
             a.energy = a.energy + 0.05
         },
         .Restless => {
@@ -280,7 +239,6 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.warmth = a.warmth + 0.14
             a.accent_shift = a.accent_shift + 6.0
             a.energy = a.energy + 0.12
-            a.sound_gain = a.sound_gain * 1.02
             a.sound_transpose = a.sound_transpose + 2
         },
         .Low => {
@@ -289,7 +247,6 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.warmth = a.warmth - 0.18
             a.lightness = a.lightness - 0.05
             a.energy = a.energy - 0.10
-            a.sound_gain = a.sound_gain * 0.60
             a.sound_transpose = a.sound_transpose - 4
         },
         .Lit => {
@@ -299,7 +256,6 @@ pub fn apply_mood(move a: Attunement, m: Mood) -> Attunement {
             a.lightness = a.lightness + 0.03
             a.accent_shift = a.accent_shift + 8.0
             a.energy = a.energy + 0.18
-            a.sound_gain = a.sound_gain * 1.0
             a.sound_transpose = a.sound_transpose + 2
         },
     }
@@ -431,9 +387,6 @@ priv fn build_attunement(ctx_in: Context, music: bool, mood: Mood, hour: u64, da
     }
     let base: Attunement = context_base(ctx)
     let a: Attunement = apply_mood(move base, mood)
-    if music && !(ctx is .Listening | .Gaming) {
-        a.sound_gain = a.sound_gain * 0.45
-    }
     let seed: u64 = ((day % 100000u64) * 131u64 + 17u64) % 999983u64
     a.seed = if seed == 0u64 { 17u64 } else { seed }
     a.day = day
@@ -491,9 +444,11 @@ pub fn parse_track(meta: str, status: str, dest: str) -> MediaTrack {
     t.playing = status.contains("Playing")
     let title: str = quoted_value_after(meta, "xesam:title")
     let artist: str = quoted_value_after(meta, "xesam:artist")
+    let album: str = quoted_value_after(meta, "xesam:album")
     let art: str = quoted_value_after(meta, "mpris:artUrl")
     if title.len() > 0u64 { t.title = title }
     t.artist = artist
+    t.album = album
     t.art = art
     t
 }
@@ -516,6 +471,7 @@ pub fn apply_media_tint(move a: Attunement, track: MediaTrack, color: str) -> At
     a.media_color = if valid_hex_color(color) { color.clone() } else { "" }
     a.media_title = track.title.clone()
     a.media_artist = track.artist.clone()
+    a.media_album = track.album.clone()
     a
 }
 
@@ -722,11 +678,12 @@ pub fn attunement_json(a: Attunement, reason: str, wallpaper: str) -> str {
     s.push("  \"media_color\": \"${a.media_color}\",\n")
     s.push("  \"media_title\": \"${json_safe(a.media_title)}\",\n")
     s.push("  \"media_artist\": \"${json_safe(a.media_artist)}\",\n")
+    s.push("  \"media_album\": \"${json_safe(a.media_album)}\",\n")
     s.push("  \"wallpaper\": \"${w}\"\n")
     s.push("}\n")
     s
 }
 
 pub fn observation_signature(a: Attunement) -> str {
-    "${context_label(a.context)}|${mood_label(a.mood)}|${a.enabled}|${a.day}|${a.seed}|${fnum(a.sound_gain)}|${a.sound_transpose}|${a.sound_muted}|${fnum(a.warmth)}|${fnum(a.saturation)}|${fnum(a.lightness)}|${fnum(a.accent_shift)}|${a.media_active}|${a.media_color}|${a.media_title}"
+    "${context_label(a.context)}|${mood_label(a.mood)}|${a.enabled}|${a.day}|${a.seed}|${fnum(a.sound_gain)}|${a.sound_transpose}|${a.sound_muted}|${fnum(a.warmth)}|${fnum(a.saturation)}|${fnum(a.lightness)}|${fnum(a.accent_shift)}|${a.media_active}|${a.media_color}|${a.media_title}|${a.media_album}"
 }

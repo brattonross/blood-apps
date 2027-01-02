@@ -113,7 +113,7 @@ priv fn drain_and_close_sink(mut n: Native) needs { AlsaShim } {
     }
 }
 
-priv fn close_decoder(mut n: Native) needs { std.sys.Fs } {
+priv fn close_decoder(mut n: Native) needs { std.sys.Fs, std.os.Libc } {
     n.decoder.close()
 }
 
@@ -122,7 +122,7 @@ pub fn native_open(volume: u64) -> Native needs { std.sys.Env } {
     Native { device: dev, volume }
 }
 
-pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim } {
+pub fn native_load(mut n: Native, path: str) needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     close_decoder(mut n)
     n.pending.clear()
     n.pending_pcm.clear()
@@ -198,7 +198,7 @@ pub fn native_set_paused(mut n: Native, paused: bool) {
     n.paused = paused
 }
 
-pub fn native_stop(mut n: Native) needs { std.sys.Fs, AlsaShim } {
+pub fn native_stop(mut n: Native) needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     drain_and_close_sink(mut n)
     close_decoder(mut n)
     n.pending.clear()
@@ -217,7 +217,7 @@ pub fn native_set_volume(mut n: Native, volume: u64) {
     n.volume = volume
 }
 
-pub fn native_seek(mut n: Native, secs: f64) needs { std.sys.Fs, AlsaShim } {
+pub fn native_seek(mut n: Native, secs: f64) needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     let rate: u64 = n.format.sample_rate.to_u64()
     let fb: u64 = n.format.channels.to_u64() * (n.format.bits_per_sample.to_u64() / 8u64)
     if rate == 0u64 || fb == 0u64 || !n.decoder.is_open() { return }
@@ -281,7 +281,7 @@ pub fn native_seek(mut n: Native, secs: f64) needs { std.sys.Fs, AlsaShim } {
     }
 }
 
-priv fn native_pump(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, AlsaShim } {
+priv fn native_pump(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     if n.ended || n.paused { return }
     let sink: Sink = match n.sink {
         .Some(s) => s,
@@ -390,7 +390,7 @@ priv fn native_pump(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, A
     }
 }
 
-pub fn native_poll(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, AlsaShim } {
+pub fn native_poll(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     let drained: Vec<MpvEvent> = []
     while n.pending.len() > 0u64 {
         let popped: Option<MpvEvent> = try { .Some(n.pending.pop()?) } catch { std.NotFound {} => .None }
@@ -409,7 +409,7 @@ pub fn native_poll(mut n: Native, mut out: Vec<MpvEvent>) needs { std.sys.Fs, Al
     native_pump(mut n, mut out)
 }
 
-pub fn native_close(mut n: Native) needs { std.sys.Fs, AlsaShim } {
+pub fn native_close(mut n: Native) needs { std.sys.Fs, AlsaShim, std.os.Libc } {
     close_sink(mut n)
     close_decoder(mut n)
     n.pending_pcm.clear()

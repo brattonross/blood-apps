@@ -1,0 +1,156 @@
+namespace bscene
+
+test "bscene: agenda parses ranges, single times and skips junk" {
+    let events: Vec<AgendaEvent> = parse_agenda("# comment\n09:30-10:15 Standup\n14:00 Deep work block\nbad line\n25:00-26:00 nope\n12:00-12:00 zero\n")
+    assert events.len() == 2u64
+    assert events[0].start_min == 570u64
+    assert events[0].end_min == 615u64
+    assert events[0].title == "Standup"
+    assert events[1].start_min == 840u64
+    assert events[1].end_min == 900u64
+    assert events[1].title == "Deep work block"
+    assert parse_agenda_time("09:30") == .Some(570u64)
+    assert parse_agenda_time("24:00") is .None
+}
+
+test "bscene: horizon warms inside 15 minutes and holds during an event" {
+    let events: Vec<AgendaEvent> = parse_agenda("10:00-10:30 Standup\n12:00 Lunch\n")
+    let far: Horizon = horizon_for(events.view_of(), 540u64)
+    assert far.value == 0.0
+    let ten: Horizon = horizon_for(events.view_of(), 590u64)
+    assert (ten.value - 0.3333).abs() < 0.01
+    assert ten.title == "Standup"
+    let active: Horizon = horizon_for(events.view_of(), 600u64)
+    assert active.value == 1.0
+    assert active.active
+    let ended: Horizon = horizon_for(events.view_of(), 631u64)
+    assert ended.value == 0.0
+}
+
+test "bscene: task heat rises with duration and ignores ended tasks" {
+    let none: TaskHeat = task_heat([], 10_000u64)
+    assert none.heat == 0.0
+    assert none.count == 0u64
+    let tasks: [TaskInfo] = [
+        TaskInfo { name: "build", started_ms: 1_000u64, ended: false },
+        TaskInfo { name: "old", started_ms: 0u64, ended: true },
+    ]
+    let h0: TaskHeat = task_heat(tasks, 1_000u64)
+    assert h0.count == 1u64
+    assert (h0.heat - 0.28).abs() < 0.001
+    assert h0.title == "build"
+    let h1: TaskHeat = task_heat(tasks, 1_000u64 + 45_000u64)
+    assert h1.heat > h0.heat
+    assert (h1.heat - (0.28 + 0.64 * (1.0 - std.f64.exp(-1.0)))).abs() < 0.001
+    let two: [TaskInfo] = [
+        TaskInfo { name: "a", started_ms: 0u64, ended: false },
+        TaskInfo { name: "b", started_ms: 0u64, ended: false },
+    ]
+    let ht: TaskHeat = task_heat(two, 10_000u64)
+    assert ht.count == 2u64
+    assert ht.heat > h0.heat
+}
+
+test "bscene: idle ramps between start and full" {
+    assert idle_factor(0.0, 240.0, 600.0) == 0.0
+    assert idle_factor(200.0, 240.0, 600.0) == 0.0
+    assert (idle_factor(420.0, 240.0, 600.0) - 0.5).abs() < 0.001
+    assert idle_factor(900.0, 240.0, 600.0) == 1.0
+    assert idle_factor(10.0, 10.0, 10.0) == 1.0
+}
+
+test "bscene: context and mood drive wallpaper tempo" {
+    let deep: f64 = context_tempo("deep-work", "auto", 0.0, 0.0)
+    let browse: f64 = context_tempo("browsing", "auto", 0.0, 0.0)
+    assert deep < browse
+    assert (deep - 0.46).abs() < 0.001
+    assert (context_tempo("general", "calm", 0.0, 0.0) - 0.546).abs() < 0.001
+    assert context_tempo("general", "auto", 0.5, 0.0) > context_tempo("general", "auto", 0.0, 0.0)
+    assert context_tempo("general", "auto", 0.0, 0.8) < 0.45
+    assert context_tempo("weird", "weird", 5.0, 5.0) <= 1.15
+}
+
+test "bscene: pressure picks the worst threshold" {
+    let quiet: Pressure = compute_pressure(50.0, 40.0, 0.5, 90.0, false, 0.2)
+    assert quiet.value == 0.0
+    assert quiet.reason == "none"
+    let hot: Pressure = compute_pressure(85.0, 40.0, 0.5, 90.0, false, 0.2)
+    assert (hot.value - 0.5).abs() < 0.001
+    assert hot.reason == "cpu 85C"
+    let full: Pressure = compute_pressure(50.0, 95.0, 0.05, 10.0, true, 2.0)
+    assert full.value > 0.8
+    let batt: Pressure = compute_pressure(50.0, 40.0, 0.5, 10.0, true, 0.2)
+    assert (batt.value - (2.0 / 3.0)).abs() < 0.01
+    assert batt.reason == "battery 10%"
+    let lowmem: Pressure = compute_pressure(50.0, 40.0, 0.06, 90.0, false, 0.2)
+    assert (lowmem.value - 0.5).abs() < 0.001
+    assert lowmem.reason == "memory low"
+}
+
+test "bscene: task files and key-value state parse" {
+    let t: TaskInfo = parse_task_text("name=blood test\nstarted=1234\nended=0\n") ?? TaskInfo {}
+    assert t.name == "blood test"
+    assert t.started_ms == 1234u64
+    assert !t.ended
+    let done: TaskInfo = parse_task_text("name=build\nstarted=10\nended=1\n") ?? TaskInfo {}
+    assert done.ended
+    assert parse_task_text("junk") is .None
+    let state: str = "context=deep-work\ntempo=0.55\nheat=0.47\nhorizon=0.2\npressure=0.0\nidle=0.0\n"
+    assert (value_after(state, "context") ?? "") == "deep-work"
+    assert ((parse_f64_opt(value_after(state, "tempo") ?? "") ?? 0.0) - 0.55).abs() < 0.001
+    assert value_u64("tokens=3\n", "tokens") == .Some(3u64)
+    assert (json_field("{\"context\":\"listening\",\"mood\":\"calm\"}", "context") ?? "") == "listening"
+    assert json_field("{\"context\":\"listening\"}", "mood") is .None
+    assert hash_hex("abc") != hash_hex("abd")
+}
+
+test "bscene: active window geometry parses from hyprctl json" {
+    let text: str = "{\"address\":\"0xabc\",\"at\":[1156,44],\"size\":[1128,1387],\"class\":\"com.mitchellh.ghostty\",\"title\":\"Terminal\",\"fullscreen\":0}"
+    let w: WindowInfo = parse_active_window(text)
+    assert w.present
+    assert w.x == 1156i64
+    assert w.y == 44i64
+    assert w.w == 1128i64
+    assert w.h == 1387i64
+    assert w.class == "com.mitchellh.ghostty"
+    assert w.title == "Terminal"
+    assert w.fullscreen == 0u64
+    assert !parse_active_window("").present
+    assert !parse_active_window("{}").present
+}
+
+
+test "bscene: theme accent warms with scene and dims when idle" {
+    let base: Rgb = parse_hex_rgb("#59db7d") ?? Rgb {}
+    assert (base.r - 89.0).abs() < 0.01
+    assert (base.g - 219.0).abs() < 0.01
+    assert (base.b - 125.0).abs() < 0.01
+    assert rgb_hex(base) == "#59db7d"
+    assert parse_hex_rgb("nope") is .None
+    let same: Rgb = scene_accent_target(base, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert rgb_hex(same) == "#59db7d"
+    let hot: Rgb = scene_accent_target(base, 1.0, 0.0, 0.0, 0.0, 0.0)
+    assert hot.r > base.r
+    assert hot.g < base.g
+    assert hot.b < base.b
+    let near: Rgb = scene_accent_target(base, 0.0, 0.8, 0.0, 0.0, 0.0)
+    assert near.r > base.r
+    assert near.g > hot.g
+    let dim: Rgb = scene_accent_target(base, 0.0, 0.0, 0.0, 0.0, 1.0)
+    assert dim.r < base.r && dim.g < base.g
+    let mixc: Rgb = mix_rgb(base, Rgb { r: 255.0, g: 255.0, b: 255.0 }, 0.5)
+    assert (mixc.r - 172.0).abs() < 0.01
+}
+
+test "bscene: quiet cues follow context, meetings and idle" {
+    assert quiet_cues_for("deep-work", false, 0.0)
+    assert quiet_cues_for("gaming", false, 0.0)
+    assert quiet_cues_for("general", false, 0.0) == false
+    assert quiet_cues_for("general", true, 0.0)
+    assert quiet_cues_for("general", false, 0.6)
+    assert maintenance_advice("disk 93%") == "prune caches"
+    assert maintenance_advice("memory low") == "close a large app"
+    assert maintenance_advice("cpu 88C") == "let the machine cool"
+    assert maintenance_advice("battery 12%") == "plug in soon"
+    assert maintenance_advice("none") == ""
+}

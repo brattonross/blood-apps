@@ -1,4 +1,4 @@
-namespace bchime
+namespace bsound
 
 priv extern service AlsaShim {
     fn pcm_open(name: [u8], rate: u32, channels: u32, bits: u32, latency_us: u32, mut err: [u8]) -> Option<std.ffi.MutPtr<u8>> = "bplay_pcm_open";

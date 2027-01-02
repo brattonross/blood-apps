@@ -1,0 +1,742 @@
+namespace bsound
+
+pub fn is_studio_cue(name: str) -> bool {
+    let n: str = canonical(name)
+    n == "focus_in" || n == "focus_out" || n == "horizon" || n == "idle_in" || n == "idle_out" || n == "dusk"
+        || n == "dawn" || n == "notify" || n == "notify_urgent" || n == "done" || n == "fail"
+        || n == "success" || n == "commit" || n == "lock" || n == "unlock" || n == "startup" || n == "gong"
+        || n == "suspend" || n == "resume" || n == "low_battery" || n == "wifi_on" || n == "wifi_off"
+        || n == "thermal" || n == "plug" || n == "unplug" || n == "blood_moon" || n == "daybreak"
+        || n == "build_done" || n == "notify_chat" || n == "notify_cal" || n == "notify_sys" || n == "notify_media"
+}
+
+pub fn vary_studio(move buf: audio.Buffer, semitones: f64, pan: f32, delay_ms: f64) -> audio.Buffer {
+    let frames: u64 = buf.samples.len() / 2u64
+    if frames == 0u64 { return buf }
+    let ratio: f64 = std.f64.exp(semitones * 0.0577622650466621)
+    let delay_frames: u64 = if delay_ms > 0.0 && delay_ms < 40.0 { (delay_ms * 48.0 + 0.5).to_u64() } else { 0u64 }
+    let out_frames: u64 = (frames.to_f64() / ratio).to_u64()
+    let out: Vec<f32> = Vec.with_capacity((out_frames + delay_frames) * 2u64)
+    for _ in 0..delay_frames * 2u64 { out.push(0.0f32) }
+    let gl: f32 = if pan > 0.0f32 { 1.0f32 - pan } else { 1.0f32 }
+    let gr: f32 = if pan < 0.0f32 { 1.0f32 + pan } else { 1.0f32 }
+    for i in 0..out_frames {
+        let pos: f64 = i.to_f64() * ratio
+        let i0: u64 = pos.to_u64()
+        if i0 >= frames { break }
+        let frac: f32 = (pos - i0.to_f64()).to_f32()
+        let i1: u64 = if i0 + 1u64 < frames { i0 + 1u64 } else { i0 }
+        let l0: f32 = buf.samples[i0 * 2u64]
+        let l1: f32 = buf.samples[i1 * 2u64]
+        let r0: f32 = buf.samples[i0 * 2u64 + 1u64]
+        let r1: f32 = buf.samples[i1 * 2u64 + 1u64]
+        out.push((l0 + (l1 - l0) * frac) * gl)
+        out.push((r0 + (r1 - r0) * frac) * gr)
+    }
+    audio.Buffer { sample_rate: CUE_RATE, samples: out }
+}
+
+fn studio_to_audio(buf: sounds.AudioBuffer) -> audio.Buffer {
+    let wav: Vec<u8> = sounds.encode_wav_i16(buf)
+    try { audio.decode_wav(wav.view_of())? } catch { audio.Error { .. } => audio.Buffer.silent(CUE_RATE, 0u64) }
+}
+
+fn blank(dur_s: f64) -> sounds.AudioBuffer {
+    let frames: u64 = (dur_s * 48000.0 + 0.5).to_u64()
+    sounds.AudioBuffer.silent(48000u32, frames)
+}
+
+fn synth_layer(id: str, notes: [sounds.SynthNote], dur_s: f64, seed: u64, bright: f32, warm: f32, room: f32) -> sounds.AudioBuffer {
+    let spec: sounds.SynthRenderSpec = sounds.SynthRenderSpec {
+        rate: sounds.SampleRate.studio()
+        tuning_cents: -4.0f32
+        bpm: 52.0f32
+        seed
+        warm
+        grit: 0.0f32
+        bright
+        room
+        dry: false
+    }
+    let got: Option<sounds.AudioBuffer> = try {
+        .Some(sounds.render_instrument_notes(id, notes, [], dur_s, spec)?)
+    } catch { sounds.SoundError { .. } => .None }
+    match got {
+        .Some(buf) => buf,
+        .None => blank(0.0),
+    }
+}
+
+fn sfx_layer(id: str, vel: f32, size: f32, dur_s: f32, pan: f32, seed: u64) -> sounds.AudioBuffer {
+    let opts: sounds.SfxRenderOptions = sounds.SfxRenderOptions {
+        vel
+        size
+        dur_s
+        pan
+        seed
+    }
+    let rate: sounds.SampleRate = sounds.SampleRate.studio()
+    match sounds.render_sfx_by_id(id, opts, rate) {
+        .Some(buf) => buf,
+        .None => blank(0.0),
+    }
+}
+
+fn add_tone(move mix: sounds.AudioBuffer, inst: str, at_s: f64, dur_s: f64, midi: f32, vel: f32, pan: f32, gain: f32, total: f64, seed: u64) -> sounds.AudioBuffer {
+    let notes: [sounds.SynthNote; 1] = [sounds.SynthNote { at_s, dur_s, midi, vel, pan }]
+    layer(mix, synth_layer(inst, notes, total, seed, 0.26f32, 0.90f32, 0.72f32), gain, 0.0)
+}
+
+fn add_sfx(move mix: sounds.AudioBuffer, id: str, vel: f32, size: f32, dur_s: f32, pan: f32, gain: f32, at_s: f64, seed: u64) -> sounds.AudioBuffer {
+    layer(mix, sfx_layer(id, vel, size, dur_s, pan, seed), gain, at_s)
+}
+
+fn layer(move dst: sounds.AudioBuffer, src: sounds.AudioBuffer, gain: f32, at_s: f64) -> sounds.AudioBuffer {
+    let frames: u64 = dst.samples.len() / 2u64
+    let start: u64 = (at_s * 48000.0 + 0.5).to_u64()
+    let ns: u64 = src.samples.len() / 2u64
+    for i in 0..ns {
+        let d: u64 = start + i
+        if d >= frames { break }
+        dst.samples[d * 2u64] = dst.samples[d * 2u64] + src.samples[i * 2u64] * gain
+        dst.samples[d * 2u64 + 1u64] = dst.samples[d * 2u64 + 1u64] + src.samples[i * 2u64 + 1u64] * gain
+    }
+    dst
+}
+
+fn finish(move buf: sounds.AudioBuffer, peak: f32, cutoff: f32, echo_ms: f32, echo_wet: f32) -> sounds.AudioBuffer {
+    let frames: u64 = buf.samples.len() / 2u64
+    if frames == 0u64 { return buf }
+    let delay: u64 = (echo_ms * 48.0f32 + 0.5f32).to_u64()
+    if delay > 0u64 && delay < frames && echo_wet > 0.0f32 {
+        for i in delay..frames {
+            let idx: u64 = i * 2u64
+            let src: u64 = (i - delay) * 2u64
+            let l: f32 = buf.samples[src + 1u64] * echo_wet
+            let r: f32 = buf.samples[src] * echo_wet
+            buf.samples[idx] = buf.samples[idx] + l
+            buf.samples[idx + 1u64] = buf.samples[idx + 1u64] + r
+        }
+    }
+    let sr: f32 = 48000.0f32
+    let a: f32 = 1.0f32 - std.f32.exp(-6.2831853f32 * cutoff / sr)
+    let lp_l: f32 = 0.0f32
+    let lp_r: f32 = 0.0f32
+    let maxv: f32 = 0.0f32
+    for i in 0..frames {
+        let idx: u64 = i * 2u64
+        let l: f32 = buf.samples[idx]
+        let r: f32 = buf.samples[idx + 1u64]
+        lp_l = lp_l + (l - lp_l) * a
+        lp_r = lp_r + (r - lp_r) * a
+        let al: f32 = l.abs()
+        let ar: f32 = r.abs()
+        if al > maxv { maxv = al }
+        if ar > maxv { maxv = ar }
+        buf.samples[idx] = lp_l
+        buf.samples[idx + 1u64] = lp_r
+    }
+    let fade_in: u64 = 720u64
+    let fade_out: u64 = if frames > 14400u64 { 14400u64 } else { frames / 3u64 }
+    let start_out: u64 = frames - fade_out
+    let gain: f32 = if maxv > 0.00001f32 { peak / maxv } else { 0.0f32 }
+    for i in 0..frames {
+        let idx: u64 = i * 2u64
+        let g: f32 = gain
+        let gi: f32 = if i < fade_in { g * std.f32.sin((i.to_f32() / fade_in.to_f32()) * 1.5707963f32) } else { g }
+        let go: f32 = if i >= start_out && fade_out > 0u64 {
+            let u: f32 = (frames - i).to_f32() / fade_out.to_f32()
+            let s: f32 = std.f32.sin(u * 1.5707963f32)
+            s * s
+        } else { 1.0f32 }
+        let total: f32 = gi * go
+        buf.samples[idx] = buf.samples[idx] * total
+        buf.samples[idx + 1u64] = buf.samples[idx + 1u64] * total
+    }
+    buf
+}
+
+pub fn render_studio_cue(name: str) -> audio.Buffer {
+    let n: str = canonical(name)
+    if n == "focus_in" {
+        let mix: sounds.AudioBuffer = blank(1.90)
+        let bow_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 2.2, midi: 38.0, vel: 0.22, pan: -0.16 },
+            sounds.SynthNote { at_s: 0.12, dur_s: 2.0, midi: 45.0, vel: 0.19, pan: 0.14 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.90, 401u64, 0.26f32, 0.90f32, 0.72f32), 0.44f32, 0.0)
+        let glass_notes: [sounds.SynthNote; 4] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 2.2, midi: 50.0, vel: 0.20, pan: -0.22 },
+            sounds.SynthNote { at_s: 0.10, dur_s: 2.1, midi: 57.0, vel: 0.18, pan: 0.16 },
+            sounds.SynthNote { at_s: 0.22, dur_s: 2.0, midi: 60.0, vel: 0.16, pan: -0.08 },
+            sounds.SynthNote { at_s: 0.36, dur_s: 1.9, midi: 67.0, vel: 0.12, pan: 0.22 },
+        ]
+        mix = layer(mix, synth_layer("glass", glass_notes, 1.90, 402u64, 0.28f32, 0.90f32, 0.72f32), 0.38f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.5, midi: 33.0, vel: 0.14, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.90, 403u64, 0.18f32, 0.92f32, 0.12f32), 0.22f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.16f32, 0.58f32, 1.85f32, -0.08f32, 404u64), 0.22f32, 0.0)
+        let chime_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.24, dur_s: 1.7, midi: 57.0, vel: 0.13, pan: 0.12 },
+        ]
+        mix = layer(mix, synth_layer("hand_chimes", chime_notes, 1.90, 405u64, 0.55f32, 0.70f32, 0.65f32), 0.16f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.15f32, 3800.0f32, 190.0f32, 0.24f32))
+    }
+    if n == "focus_out" {
+        let mix: sounds.AudioBuffer = blank(1.30)
+        let glass_notes: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.4, midi: 62.0, vel: 0.19, pan: -0.18 },
+            sounds.SynthNote { at_s: 0.12, dur_s: 1.3, midi: 57.0, vel: 0.18, pan: 0.08 },
+            sounds.SynthNote { at_s: 0.26, dur_s: 1.2, midi: 50.0, vel: 0.17, pan: 0.18 },
+        ]
+        mix = layer(mix, synth_layer("glass", glass_notes, 1.30, 421u64, 0.25f32, 0.90f32, 0.72f32), 0.42f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.04, dur_s: 1.3, midi: 45.0, vel: 0.20, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.30, 422u64, 0.24f32, 0.90f32, 0.70f32), 0.36f32, 0.0)
+        let there_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.08, dur_s: 1.1, midi: 45.0, vel: 0.14, pan: -0.10 },
+        ]
+        mix = layer(mix, synth_layer("theremin", there_notes, 1.30, 423u64, 0.22f32, 0.86f32, 0.58f32), 0.20f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.1, midi: 36.0, vel: 0.14, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.30, 424u64, 0.16f32, 0.92f32, 0.10f32), 0.22f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.14f32, 0.55f32, 1.25f32, 0.10f32, 425u64), 0.18f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.15f32, 3600.0f32, 210.0f32, 0.26f32))
+    }
+    if n == "horizon" {
+        let mix: sounds.AudioBuffer = blank(1.80)
+        mix = layer(mix, sfx_layer("pendulum_chime", 0.20f32, 0.38f32, 1.75f32, 0.0f32, 441u64), 0.34f32, 0.0)
+        mix = layer(mix, sfx_layer("metal_pipe", 0.14f32, 0.32f32, 0.55f32, -0.20f32, 442u64), 0.16f32, 0.06)
+        let bow_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.8, midi: 45.0, vel: 0.19, pan: -0.10 },
+            sounds.SynthNote { at_s: 0.14, dur_s: 1.6, midi: 52.0, vel: 0.17, pan: 0.12 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.80, 443u64, 0.25f32, 0.88f32, 0.70f32), 0.36f32, 0.0)
+        let choir_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.12, dur_s: 1.7, midi: 50.0, vel: 0.14, pan: -0.14 },
+            sounds.SynthNote { at_s: 0.24, dur_s: 1.6, midi: 57.0, vel: 0.12, pan: 0.14 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 1.80, 444u64, 0.30f32, 0.86f32, 0.72f32), 0.24f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.5, midi: 36.0, vel: 0.13, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.80, 445u64, 0.16f32, 0.92f32, 0.10f32), 0.20f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.15f32, 3900.0f32, 220.0f32, 0.25f32))
+    }
+    if n == "idle_in" {
+        let mix: sounds.AudioBuffer = blank(1.60)
+        let bow_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.9, midi: 38.0, vel: 0.21, pan: -0.12 },
+            sounds.SynthNote { at_s: 0.16, dur_s: 1.7, midi: 45.0, vel: 0.18, pan: 0.12 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.60, 461u64, 0.22f32, 0.92f32, 0.74f32), 0.40f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.20f32, 0.58f32, 1.60f32, -0.10f32, 462u64), 0.38f32, 0.0)
+        mix = layer(mix, sfx_layer("void_whisper", 0.15f32, 0.40f32, 1.50f32, 0.14f32, 463u64), 0.18f32, 0.06)
+        let choir_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.10, dur_s: 1.5, midi: 45.0, vel: 0.14, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 1.60, 464u64, 0.26f32, 0.88f32, 0.74f32), 0.22f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.4, midi: 31.0, vel: 0.14, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.60, 465u64, 0.15f32, 0.94f32, 0.12f32), 0.24f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.15f32, 3100.0f32, 240.0f32, 0.28f32))
+    }
+    if n == "idle_out" {
+        let mix: sounds.AudioBuffer = blank(1.00)
+        let glass_notes: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.1, midi: 57.0, vel: 0.18, pan: -0.12 },
+            sounds.SynthNote { at_s: 0.10, dur_s: 1.0, midi: 62.0, vel: 0.16, pan: 0.06 },
+            sounds.SynthNote { at_s: 0.20, dur_s: 0.9, midi: 69.0, vel: 0.13, pan: 0.16 },
+        ]
+        mix = layer(mix, synth_layer("glass", glass_notes, 1.00, 481u64, 0.30f32, 0.86f32, 0.66f32), 0.38f32, 0.0)
+        let there_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.02, dur_s: 0.9, midi: 57.0, vel: 0.15, pan: 0.08 },
+        ]
+        mix = layer(mix, synth_layer("theremin", there_notes, 1.00, 482u64, 0.26f32, 0.84f32, 0.58f32), 0.20f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.04, dur_s: 0.95, midi: 50.0, vel: 0.17, pan: -0.06 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.00, 483u64, 0.28f32, 0.88f32, 0.68f32), 0.30f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.9, midi: 36.0, vel: 0.12, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.00, 484u64, 0.18f32, 0.90f32, 0.10f32), 0.18f32, 0.0)
+        mix = layer(mix, sfx_layer("pendulum_chime", 0.15f32, 0.32f32, 0.95f32, 0.12f32, 485u64), 0.20f32, 0.04)
+        return studio_to_audio(finish(move mix, 0.15f32, 4200.0f32, 170.0f32, 0.20f32))
+    }
+    if n == "notify" {
+        let mix: sounds.AudioBuffer = blank(1.05)
+        let bow_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.15, midi: 50.0, vel: 0.16, pan: -0.12 },
+            sounds.SynthNote { at_s: 0.06, dur_s: 1.05, midi: 57.0, vel: 0.13, pan: 0.12 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.05, 601u64, 0.26f32, 0.90f32, 0.72f32), 0.38f32, 0.0)
+        mix = layer(mix, sfx_layer("pendulum_chime", 0.18f32, 0.36f32, 1.02f32, -0.08f32, 602u64), 0.30f32, 0.0)
+        let choir_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.10, dur_s: 1.00, midi: 50.0, vel: 0.10, pan: -0.06 },
+            sounds.SynthNote { at_s: 0.16, dur_s: 0.95, midi: 57.0, vel: 0.085, pan: 0.08 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 1.05, 603u64, 0.26f32, 0.88f32, 0.74f32), 0.18f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.90, midi: 38.0, vel: 0.10, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.05, 604u64, 0.16f32, 0.92f32, 0.12f32), 0.16f32, 0.0)
+        let chime_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.26, dur_s: 0.78, midi: 57.0, vel: 0.09, pan: 0.14 },
+        ]
+        mix = layer(mix, synth_layer("hand_chimes", chime_notes, 1.05, 605u64, 0.50f32, 0.70f32, 0.62f32), 0.10f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.13f32, 3400.0f32, 210.0f32, 0.22f32))
+    }
+    if n == "notify_urgent" {
+        let mix: sounds.AudioBuffer = blank(0.90)
+        mix = layer(mix, sfx_layer("heartbeat", 0.30f32, 0.40f32, 0.86f32, 0.0f32, 621u64), 0.38f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.88, midi: 38.0, vel: 0.16, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.16, dur_s: 0.68, midi: 39.0, vel: 0.12, pan: 0.05 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 0.90, 622u64, 0.20f32, 0.92f32, 0.10f32), 0.26f32, 0.0)
+        mix = layer(mix, sfx_layer("metal_pipe", 0.13f32, 0.32f32, 0.55f32, -0.14f32, 623u64), 0.16f32, 0.02)
+        let there_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.04, dur_s: 0.82, midi: 62.0, vel: 0.11, pan: -0.08 },
+        ]
+        mix = layer(mix, synth_layer("theremin", there_notes, 0.90, 624u64, 0.24f32, 0.84f32, 0.55f32), 0.13f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.88, midi: 51.0, vel: 0.12, pan: 0.10 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 0.90, 625u64, 0.22f32, 0.90f32, 0.66f32), 0.20f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.14f32, 2400.0f32, 150.0f32, 0.16f32))
+    }
+    if n == "done" {
+        let mix: sounds.AudioBuffer = blank(0.90)
+        let glass_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.90, midi: 57.0, vel: 0.17, pan: -0.12 },
+            sounds.SynthNote { at_s: 0.10, dur_s: 0.78, midi: 62.0, vel: 0.14, pan: 0.10 },
+        ]
+        mix = layer(mix, synth_layer("glass", glass_notes, 0.90, 641u64, 0.26f32, 0.90f32, 0.70f32), 0.36f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.88, midi: 45.0, vel: 0.14, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 0.90, 642u64, 0.24f32, 0.90f32, 0.70f32), 0.28f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.72, midi: 33.0, vel: 0.08, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 0.90, 643u64, 0.16f32, 0.92f32, 0.10f32), 0.12f32, 0.0)
+        mix = layer(mix, sfx_layer("pendulum_chime", 0.12f32, 0.30f32, 0.84f32, 0.06f32, 644u64), 0.16f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.12f32, 3800.0f32, 190.0f32, 0.18f32))
+    }
+    if n == "fail" {
+        let mix: sounds.AudioBuffer = blank(0.72)
+        let sub_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.70, midi: 38.0, vel: 0.15, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.18, dur_s: 0.50, midi: 34.0, vel: 0.14, pan: 0.04 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 0.72, 661u64, 0.18f32, 0.92f32, 0.10f32), 0.36f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.70, midi: 50.0, vel: 0.14, pan: -0.08 },
+            sounds.SynthNote { at_s: 0.16, dur_s: 0.52, midi: 46.0, vel: 0.13, pan: 0.08 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 0.72, 662u64, 0.20f32, 0.92f32, 0.64f32), 0.28f32, 0.0)
+        mix = layer(mix, sfx_layer("soft_thud", 0.30f32, 0.46f32, 0.40f32, -0.05f32, 663u64), 0.32f32, 0.0)
+        mix = layer(mix, sfx_layer("void_whisper", 0.12f32, 0.35f32, 0.66f32, 0.12f32, 664u64), 0.12f32, 0.02)
+        return studio_to_audio(finish(move mix, 0.13f32, 2000.0f32, 120.0f32, 0.14f32))
+    }
+    if n == "success" {
+        let mix: sounds.AudioBuffer = blank(1.30)
+        let bow_notes: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.32, midi: 38.0, vel: 0.15, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.10, dur_s: 1.20, midi: 45.0, vel: 0.13, pan: 0.06 },
+            sounds.SynthNote { at_s: 0.24, dur_s: 1.08, midi: 50.0, vel: 0.11, pan: -0.06 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.30, 701u64, 0.26f32, 0.90f32, 0.72f32), 0.34f32, 0.0)
+        let choir_notes: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.28, midi: 50.0, vel: 0.12, pan: -0.12 },
+            sounds.SynthNote { at_s: 0.12, dur_s: 1.20, midi: 57.0, vel: 0.10, pan: 0.12 },
+            sounds.SynthNote { at_s: 0.26, dur_s: 1.10, midi: 53.0, vel: 0.09, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 1.30, 702u64, 0.28f32, 0.88f32, 0.74f32), 0.22f32, 0.0)
+        let chime_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.10, dur_s: 0.90, midi: 57.0, vel: 0.10, pan: -0.14 },
+            sounds.SynthNote { at_s: 0.28, dur_s: 0.85, midi: 62.0, vel: 0.09, pan: 0.14 },
+        ]
+        mix = layer(mix, synth_layer("hand_chimes", chime_notes, 1.30, 703u64, 0.50f32, 0.70f32, 0.62f32), 0.12f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.20, midi: 26.0, vel: 0.10, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.30, 704u64, 0.15f32, 0.92f32, 0.10f32), 0.16f32, 0.0)
+        mix = layer(mix, sfx_layer("pendulum_chime", 0.13f32, 0.34f32, 1.24f32, 0.05f32, 705u64), 0.14f32, 0.04)
+        return studio_to_audio(finish(move mix, 0.15f32, 3800.0f32, 230.0f32, 0.22f32))
+    }
+    if n == "commit" {
+        let mix: sounds.AudioBuffer = blank(1.20)
+        mix = layer(mix, sfx_layer("metal_anvil", 0.16f32, 0.42f32, 0.55f32, -0.06f32, 721u64), 0.28f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.16, midi: 38.0, vel: 0.16, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.05, dur_s: 1.02, midi: 33.0, vel: 0.09, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.20, 722u64, 0.17f32, 0.92f32, 0.10f32), 0.26f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.20, midi: 50.0, vel: 0.15, pan: -0.08 },
+            sounds.SynthNote { at_s: 0.08, dur_s: 1.10, midi: 57.0, vel: 0.12, pan: 0.10 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.20, 723u64, 0.24f32, 0.90f32, 0.72f32), 0.32f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.12f32, 0.48f32, 1.15f32, 0.05f32, 724u64), 0.18f32, 0.0)
+        let choir_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.16, dur_s: 1.00, midi: 50.0, vel: 0.08, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 1.20, 725u64, 0.28f32, 0.88f32, 0.72f32), 0.12f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.17f32, 3000.0f32, 190.0f32, 0.18f32))
+    }
+    if n == "lock" {
+        let mix: sounds.AudioBuffer = blank(0.64)
+        mix = layer(mix, sfx_layer("deadbolt_lock", 0.55f32, 0.50f32, 0.52f32, -0.04f32, 801u64), 0.50f32, 0.0)
+        mix = layer(mix, sfx_layer("chain_rattle", 0.22f32, 0.38f32, 0.50f32, 0.12f32, 802u64), 0.16f32, 0.02)
+        mix = layer(mix, sfx_layer("metal_tap", 0.22f32, 0.40f32, 0.35f32, -0.10f32, 803u64), 0.16f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.02, dur_s: 0.60, midi: 38.0, vel: 0.15, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 0.64, 804u64, 0.16f32, 0.92f32, 0.12f32), 0.22f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.04, dur_s: 0.60, midi: 50.0, vel: 0.12, pan: 0.04 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 0.64, 805u64, 0.22f32, 0.92f32, 0.66f32), 0.20f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.18f32, 2500.0f32, 150.0f32, 0.18f32))
+    }
+    if n == "unlock" {
+        let mix: sounds.AudioBuffer = blank(0.72)
+        mix = layer(mix, sfx_layer("lock_latch", 0.42f32, 0.46f32, 0.42f32, 0.02f32, 821u64), 0.44f32, 0.0)
+        mix = layer(mix, sfx_layer("metal_tap", 0.16f32, 0.36f32, 0.30f32, 0.10f32, 822u64), 0.12f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.02, dur_s: 0.70, midi: 50.0, vel: 0.14, pan: -0.06 },
+            sounds.SynthNote { at_s: 0.12, dur_s: 0.60, midi: 57.0, vel: 0.12, pan: 0.10 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 0.72, 823u64, 0.26f32, 0.90f32, 0.70f32), 0.32f32, 0.0)
+        let chime_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.18, dur_s: 0.55, midi: 57.0, vel: 0.09, pan: 0.12 },
+        ]
+        mix = layer(mix, synth_layer("hand_chimes", chime_notes, 0.72, 824u64, 0.50f32, 0.70f32, 0.62f32), 0.10f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 0.60, midi: 38.0, vel: 0.08, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 0.72, 825u64, 0.16f32, 0.92f32, 0.10f32), 0.12f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.16f32, 3400.0f32, 180.0f32, 0.20f32))
+    }
+    if n == "startup" {
+        let mix: sounds.AudioBuffer = blank(2.44)
+        let sub_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 2.35, midi: 26.0, vel: 0.11, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.08, dur_s: 2.20, midi: 38.0, vel: 0.09, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 2.44, 741u64, 0.15f32, 0.94f32, 0.12f32), 0.20f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 2.45, midi: 38.0, vel: 0.16, pan: -0.12 },
+            sounds.SynthNote { at_s: 0.18, dur_s: 2.20, midi: 45.0, vel: 0.14, pan: 0.10 },
+            sounds.SynthNote { at_s: 0.38, dur_s: 2.00, midi: 50.0, vel: 0.12, pan: -0.04 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 2.44, 742u64, 0.24f32, 0.92f32, 0.74f32), 0.36f32, 0.0)
+        let choir_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.32, dur_s: 2.10, midi: 50.0, vel: 0.11, pan: -0.10 },
+            sounds.SynthNote { at_s: 0.50, dur_s: 1.90, midi: 57.0, vel: 0.10, pan: 0.10 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 2.44, 743u64, 0.26f32, 0.88f32, 0.74f32), 0.22f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.16f32, 0.56f32, 2.30f32, 0.04f32, 744u64), 0.22f32, 0.0)
+        mix = layer(mix, sfx_layer("pendulum_chime", 0.12f32, 0.36f32, 2.20f32, 0.10f32, 745u64), 0.12f32, 0.16)
+        let chime_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.86, dur_s: 1.40, midi: 57.0, vel: 0.08, pan: 0.10 },
+        ]
+        mix = layer(mix, synth_layer("hand_chimes", chime_notes, 2.44, 746u64, 0.50f32, 0.70f32, 0.62f32), 0.08f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.15f32, 2900.0f32, 300.0f32, 0.26f32))
+    }
+    if n == "gong" {
+        let mix: sounds.AudioBuffer = blank(5.50)
+        let sub_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 4.80, midi: 26.0, vel: 0.16, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.0, dur_s: 4.20, midi: 38.0, vel: 0.12, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 5.50, 761u64, 0.15f32, 0.94f32, 0.12f32), 0.24f32, 0.0)
+        let bow_notes: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 5.50, midi: 38.0, vel: 0.18, pan: -0.10 },
+            sounds.SynthNote { at_s: 0.04, dur_s: 5.30, midi: 45.0, vel: 0.15, pan: 0.10 },
+            sounds.SynthNote { at_s: 0.12, dur_s: 4.90, midi: 50.0, vel: 0.12, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 5.50, 762u64, 0.24f32, 0.92f32, 0.74f32), 0.38f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.20f32, 0.60f32, 5.40f32, 0.0f32, 763u64), 0.30f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_cymbal", 0.15f32, 0.55f32, 5.20f32, 0.10f32, 764u64), 0.22f32, 0.0)
+        let choir_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.20, dur_s: 4.80, midi: 50.0, vel: 0.11, pan: -0.08 },
+            sounds.SynthNote { at_s: 0.34, dur_s: 4.60, midi: 45.0, vel: 0.09, pan: 0.08 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 5.50, 765u64, 0.26f32, 0.88f32, 0.74f32), 0.20f32, 0.0)
+        mix = layer(mix, sfx_layer("pendulum_chime", 0.10f32, 0.40f32, 4.50f32, 0.10f32, 766u64), 0.12f32, 0.20)
+        return studio_to_audio(finish(move mix, 0.16f32, 2500.0f32, 360.0f32, 0.22f32))
+    }
+    if n == "dawn" {
+        let mix: sounds.AudioBuffer = blank(1.96)
+        let bow_notes: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.95, midi: 45.0, vel: 0.15, pan: -0.10 },
+            sounds.SynthNote { at_s: 0.12, dur_s: 1.80, midi: 52.0, vel: 0.13, pan: 0.10 },
+            sounds.SynthNote { at_s: 0.30, dur_s: 1.60, midi: 57.0, vel: 0.11, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow_notes, 1.96, 841u64, 0.30f32, 0.86f32, 0.70f32), 0.34f32, 0.0)
+        let armonica_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.06, dur_s: 1.85, midi: 57.0, vel: 0.13, pan: -0.08 },
+            sounds.SynthNote { at_s: 0.20, dur_s: 1.70, midi: 64.0, vel: 0.11, pan: 0.14 },
+        ]
+        mix = layer(mix, synth_layer("glass_armonica", armonica_notes, 1.96, 842u64, 0.34f32, 0.80f32, 0.68f32), 0.26f32, 0.0)
+        let choir_notes: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.30, dur_s: 1.55, midi: 57.0, vel: 0.09, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.42, dur_s: 1.45, midi: 64.0, vel: 0.08, pan: 0.08 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 1.96, 843u64, 0.30f32, 0.84f32, 0.72f32), 0.14f32, 0.0)
+        let chime_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.46, dur_s: 1.30, midi: 64.0, vel: 0.08, pan: 0.14 },
+        ]
+        mix = layer(mix, synth_layer("hand_chimes", chime_notes, 1.96, 844u64, 0.50f32, 0.70f32, 0.62f32), 0.10f32, 0.0)
+        let sub_notes: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 1.60, midi: 33.0, vel: 0.07, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub_notes, 1.96, 845u64, 0.16f32, 0.92f32, 0.10f32), 0.10f32, 0.0)
+        return studio_to_audio(finish(move mix, 0.13f32, 4300.0f32, 230.0f32, 0.20f32))
+    }
+    if n == "suspend" {
+        let mix: sounds.AudioBuffer = blank(1.45)
+        mix = add_tone(mix, "analog_sub", 0.0, 1.35, 33.0, 0.16, 0.0, 0.24, 1.45, 901u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 1.45, 45.0, 0.18, -0.10, 0.34, 1.45, 902u64)
+        mix = add_tone(mix, "bowed_glass", 0.38, 0.98, 40.0, 0.14, 0.12, 0.22, 1.45, 903u64)
+        mix = add_sfx(mix, "soft_thud", 0.26f32, 0.44f32, 0.45f32, 0.0f32, 0.28f32, 0.0, 904u64)
+        return studio_to_audio(finish(move mix, 0.14f32, 2100.0f32, 180.0f32, 0.18f32))
+    }
+    if n == "resume" {
+        let mix: sounds.AudioBuffer = blank(1.70)
+        mix = add_tone(mix, "analog_sub", 0.0, 1.55, 33.0, 0.14, 0.0, 0.20, 1.70, 911u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 1.70, 45.0, 0.16, -0.10, 0.32, 1.70, 912u64)
+        mix = add_tone(mix, "bowed_glass", 0.30, 1.35, 52.0, 0.14, 0.10, 0.24, 1.70, 913u64)
+        mix = add_tone(mix, "glass", 0.52, 1.10, 57.0, 0.11, -0.06, 0.16, 1.70, 914u64)
+        mix = add_sfx(mix, "pendulum_chime", 0.14f32, 0.34f32, 1.25f32, 0.10f32, 0.18f32, 0.16, 915u64)
+        return studio_to_audio(finish(move mix, 0.14f32, 3600.0f32, 220.0f32, 0.24f32))
+    }
+    if n == "low_battery" {
+        let mix: sounds.AudioBuffer = blank(1.35)
+        mix = add_sfx(mix, "heartbeat", 0.26f32, 0.38f32, 0.85f32, 0.0f32, 0.34f32, 0.0, 921u64)
+        mix = add_tone(mix, "analog_sub", 0.0, 1.25, 38.0, 0.17, 0.0, 0.26, 1.35, 922u64)
+        mix = add_tone(mix, "analog_sub", 0.42, 0.85, 37.0, 0.14, 0.06, 0.20, 1.35, 923u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 1.30, 50.0, 0.14, -0.08, 0.24, 1.35, 924u64)
+        mix = add_tone(mix, "bowed_glass", 0.34, 0.96, 49.0, 0.12, 0.10, 0.18, 1.35, 925u64)
+        return studio_to_audio(finish(move mix, 0.14f32, 2200.0f32, 170.0f32, 0.18f32))
+    }
+    if n == "wifi_on" {
+        let mix: sounds.AudioBuffer = blank(0.76)
+        mix = add_tone(mix, "glass", 0.0, 0.72, 57.0, 0.16, -0.10, 0.28, 0.76, 931u64)
+        mix = add_tone(mix, "glass", 0.10, 0.64, 62.0, 0.14, 0.08, 0.24, 0.76, 932u64)
+        mix = add_tone(mix, "hand_chimes", 0.20, 0.52, 69.0, 0.09, 0.12, 0.14, 0.76, 933u64)
+        mix = add_sfx(mix, "pendulum_chime", 0.13f32, 0.28f32, 0.70f32, 0.04f32, 0.16f32, 0.02, 934u64)
+        return studio_to_audio(finish(move mix, 0.12f32, 4400.0f32, 140.0f32, 0.16f32))
+    }
+    if n == "wifi_off" {
+        let mix: sounds.AudioBuffer = blank(0.76)
+        mix = add_tone(mix, "glass", 0.0, 0.72, 62.0, 0.14, 0.10, 0.24, 0.76, 941u64)
+        mix = add_tone(mix, "glass", 0.12, 0.60, 55.0, 0.13, -0.06, 0.22, 0.76, 942u64)
+        mix = add_tone(mix, "analog_sub", 0.0, 0.60, 36.0, 0.12, 0.0, 0.18, 0.76, 943u64)
+        mix = add_sfx(mix, "soft_thud", 0.16f32, 0.34f32, 0.36f32, -0.06f32, 0.14f32, 0.20, 944u64)
+        return studio_to_audio(finish(move mix, 0.12f32, 2500.0f32, 150.0f32, 0.16f32))
+    }
+    if n == "thermal" {
+        let mix: sounds.AudioBuffer = blank(1.55)
+        mix = add_sfx(mix, "metal_pipe", 0.15f32, 0.36f32, 0.65f32, -0.14f32, 0.18f32, 0.0, 951u64)
+        mix = add_tone(mix, "analog_sub", 0.0, 1.45, 34.0, 0.16, 0.0, 0.24, 1.55, 952u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 1.52, 51.0, 0.16, -0.08, 0.28, 1.55, 953u64)
+        mix = add_tone(mix, "bowed_glass", 0.08, 1.42, 52.0, 0.14, 0.08, 0.22, 1.55, 954u64)
+        mix = add_tone(mix, "theremin", 0.30, 1.10, 63.0, 0.10, 0.12, 0.12, 1.55, 955u64)
+        return studio_to_audio(finish(move mix, 0.14f32, 2500.0f32, 200.0f32, 0.20f32))
+    }
+    if n == "plug" {
+        let mix: sounds.AudioBuffer = blank(0.90)
+        mix = add_sfx(mix, "metal_tap", 0.20f32, 0.36f32, 0.34f32, -0.08f32, 0.16f32, 0.0, 961u64)
+        mix = add_tone(mix, "analog_sub", 0.0, 0.82, 38.0, 0.14, 0.0, 0.20, 0.90, 962u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 0.88, 45.0, 0.16, -0.06, 0.28, 0.90, 963u64)
+        mix = add_tone(mix, "bowed_glass", 0.14, 0.72, 52.0, 0.13, 0.08, 0.22, 0.90, 964u64)
+        return studio_to_audio(finish(move mix, 0.13f32, 3100.0f32, 160.0f32, 0.18f32))
+    }
+    if n == "unplug" {
+        let mix: sounds.AudioBuffer = blank(0.90)
+        mix = add_sfx(mix, "metal_tap", 0.12f32, 0.32f32, 0.30f32, 0.08f32, 0.12f32, 0.0, 971u64)
+        mix = add_tone(mix, "analog_sub", 0.0, 0.80, 33.0, 0.15, 0.0, 0.22, 0.90, 972u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 0.88, 52.0, 0.15, 0.06, 0.26, 0.90, 973u64)
+        mix = add_tone(mix, "bowed_glass", 0.14, 0.70, 45.0, 0.13, -0.08, 0.22, 0.90, 974u64)
+        return studio_to_audio(finish(move mix, 0.13f32, 2500.0f32, 170.0f32, 0.18f32))
+    }
+    if n == "blood_moon" {
+        let mix: sounds.AudioBuffer = blank(6.90)
+        mix = add_tone(mix, "analog_sub", 0.0, 6.40, 26.0, 0.13, 0.0, 0.20, 6.90, 981u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 6.90, 38.0, 0.15, -0.14, 0.32, 6.90, 982u64)
+        mix = add_tone(mix, "bowed_glass", 0.28, 6.30, 45.0, 0.13, 0.10, 0.24, 6.90, 983u64)
+        mix = add_tone(mix, "bowed_glass", 0.70, 5.60, 50.0, 0.11, -0.04, 0.18, 6.90, 984u64)
+        mix = add_tone(mix, "choir_cathedral", 0.55, 6.00, 50.0, 0.11, -0.10, 0.22, 6.90, 985u64)
+        mix = add_tone(mix, "choir_cathedral", 0.95, 5.50, 57.0, 0.10, 0.12, 0.18, 6.90, 986u64)
+        mix = add_sfx(mix, "bowed_tine_drone", 0.16f32, 0.60f32, 6.20f32, 0.04f32, 0.24f32, 0.0, 987u64)
+        mix = add_sfx(mix, "pendulum_chime", 0.16f32, 0.42f32, 5.80f32, 0.10f32, 0.20f32, 0.40, 988u64)
+        mix = add_tone(mix, "hand_chimes", 1.50, 3.80, 57.0, 0.08, 0.12, 0.10, 6.90, 989u64)
+        return studio_to_audio(finish(move mix, 0.15f32, 2400.0f32, 420.0f32, 0.24f32))
+    }
+    if n == "daybreak" {
+        let mix: sounds.AudioBuffer = blank(4.50)
+        mix = add_sfx(mix, "pendulum_chime", 0.18f32, 0.44f32, 4.20f32, 0.0f32, 0.26f32, 0.0, 991u64)
+        mix = add_tone(mix, "bowed_glass", 0.0, 4.45, 45.0, 0.15, -0.12, 0.30, 4.50, 992u64)
+        mix = add_tone(mix, "bowed_glass", 0.16, 4.10, 52.0, 0.13, 0.10, 0.22, 4.50, 993u64)
+        mix = add_tone(mix, "choir_cathedral", 0.28, 3.90, 50.0, 0.11, -0.08, 0.20, 4.50, 994u64)
+        mix = add_tone(mix, "choir_cathedral", 0.46, 3.70, 57.0, 0.10, 0.10, 0.17, 4.50, 995u64)
+        mix = add_tone(mix, "hand_chimes", 0.80, 3.00, 64.0, 0.08, 0.12, 0.10, 4.50, 996u64)
+        mix = add_tone(mix, "analog_sub", 0.0, 3.80, 33.0, 0.09, 0.0, 0.12, 4.50, 997u64)
+        return studio_to_audio(finish(move mix, 0.14f32, 3100.0f32, 360.0f32, 0.23f32))
+    }
+    if n == "build_done" {
+        let mix: sounds.AudioBuffer = blank(3.35)
+        mix = add_tone(mix, "bowed_glass", 0.0, 3.30, 45.0, 0.15, -0.10, 0.30, 3.35, 1001u64)
+        mix = add_tone(mix, "bowed_glass", 0.18, 3.00, 52.0, 0.13, 0.10, 0.22, 3.35, 1002u64)
+        mix = add_tone(mix, "choir_cathedral", 0.30, 2.85, 50.0, 0.11, -0.08, 0.20, 3.35, 1003u64)
+        mix = add_tone(mix, "choir_cathedral", 0.44, 2.70, 57.0, 0.10, 0.10, 0.17, 3.35, 1004u64)
+        mix = add_sfx(mix, "pendulum_chime", 0.13f32, 0.36f32, 2.90f32, 0.08f32, 0.16f32, 0.20, 1005u64)
+        mix = add_tone(mix, "hand_chimes", 0.70, 2.40, 62.0, 0.08, -0.04, 0.10, 3.35, 1006u64)
+        return studio_to_audio(finish(move mix, 0.14f32, 3300.0f32, 300.0f32, 0.21f32))
+    }
+    let mix: sounds.AudioBuffer = blank(2.40)
+    let bow_notes: [sounds.SynthNote; 3] = [
+        sounds.SynthNote { at_s: 0.0, dur_s: 2.8, midi: 38.0, vel: 0.20, pan: -0.16 },
+        sounds.SynthNote { at_s: 0.14, dur_s: 2.6, midi: 45.0, vel: 0.18, pan: 0.04 },
+        sounds.SynthNote { at_s: 0.28, dur_s: 2.5, midi: 52.0, vel: 0.16, pan: 0.18 },
+    ]
+    mix = layer(mix, synth_layer("bowed_glass", bow_notes, 2.40, 501u64, 0.24f32, 0.92f32, 0.74f32), 0.42f32, 0.0)
+    let choir_notes: [sounds.SynthNote; 2] = [
+        sounds.SynthNote { at_s: 0.12, dur_s: 2.5, midi: 45.0, vel: 0.14, pan: -0.12 },
+        sounds.SynthNote { at_s: 0.30, dur_s: 2.3, midi: 52.0, vel: 0.12, pan: 0.12 },
+    ]
+    mix = layer(mix, synth_layer("choir_cathedral", choir_notes, 2.40, 502u64, 0.26f32, 0.88f32, 0.74f32), 0.24f32, 0.0)
+    let there_notes: [sounds.SynthNote; 1] = [
+        sounds.SynthNote { at_s: 0.20, dur_s: 2.1, midi: 50.0, vel: 0.14, pan: -0.10 },
+    ]
+    mix = layer(mix, synth_layer("theremin", there_notes, 2.40, 503u64, 0.24f32, 0.86f32, 0.60f32), 0.20f32, 0.0)
+    mix = layer(mix, sfx_layer("bowed_tine_drone", 0.16f32, 0.58f32, 2.20f32, 0.08f32, 504u64), 0.24f32, 0.0)
+    mix = layer(mix, sfx_layer("pendulum_chime", 0.16f32, 0.35f32, 2.30f32, 0.12f32, 505u64), 0.20f32, 0.10)
+    let sub_notes: [sounds.SynthNote; 1] = [
+        sounds.SynthNote { at_s: 0.0, dur_s: 2.2, midi: 33.0, vel: 0.14, pan: 0.0 },
+    ]
+    mix = layer(mix, synth_layer("analog_sub", sub_notes, 2.40, 506u64, 0.16f32, 0.92f32, 0.12f32), 0.22f32, 0.0)
+    studio_to_audio(finish(move mix, 0.16f32, 3500.0f32, 260.0f32, 0.28f32))
+}
+
+fn amb_loopify(move src: sounds.AudioBuffer, loop_s: f64, fade_s: f64) -> sounds.AudioBuffer {
+    let frames: u64 = src.samples.len() / 2u64
+    let loop_frames: u64 = (loop_s * 48000.0 + 0.5).to_u64()
+    let fade: u64 = (fade_s * 48000.0 + 0.5).to_u64()
+    if fade == 0u64 || loop_frames + fade > frames { return src }
+    let out: sounds.AudioBuffer = blank(loop_s)
+    let maxv: f32 = 0.0f32
+    for i in 0..loop_frames {
+        let l: f32 = src.samples[i * 2u64]
+        let r: f32 = src.samples[i * 2u64 + 1u64]
+        let al: f32 = l.abs()
+        let ar: f32 = r.abs()
+        if al > maxv { maxv = al }
+        if ar > maxv { maxv = ar }
+        if i < fade {
+            let w: f32 = i.to_f32() / fade.to_f32()
+            let sw: f32 = w * w * (3.0f32 - 2.0f32 * w)
+            let tail: u64 = loop_frames + i
+            out.samples[i * 2u64] = src.samples[tail * 2u64] * (1.0f32 - sw) + l * sw
+            out.samples[i * 2u64 + 1u64] = src.samples[tail * 2u64 + 1u64] * (1.0f32 - sw) + r * sw
+        } else {
+            out.samples[i * 2u64] = l
+            out.samples[i * 2u64 + 1u64] = r
+        }
+    }
+    let g: f32 = if maxv > 0.0001f32 { 0.30f32 / maxv } else { 0.0f32 }
+    for i in 0..out.samples.len() {
+        out.samples[i] = out.samples[i] * g
+    }
+    out
+}
+
+fn render_ambience_raw(track: str) -> sounds.AudioBuffer {
+    let total: f64 = 26.0
+    let mix: sounds.AudioBuffer = blank(total)
+    if track == "gaming" {
+        let sub: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 28.0, vel: 0.20, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.0, midi: 33.0, vel: 0.16, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub, total, 2201u64, 0.14f32, 0.94f32, 0.22f32), 0.26f32, 0.0)
+        let iron: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 38.0, vel: 0.16, pan: -0.16 },
+            sounds.SynthNote { at_s: 0.4, dur_s: 25.0, midi: 45.0, vel: 0.13, pan: 0.18 },
+            sounds.SynthNote { at_s: 0.9, dur_s: 24.6, midi: 50.0, vel: 0.10, pan: -0.04 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", iron, total, 2202u64, 0.22f32, 0.90f32, 0.86f32), 0.28f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.16f32, 0.62f32, 24.0f32, 0.08f32, 2203u64), 0.26f32, 0.0)
+        mix = layer(mix, sfx_layer("metal_pipe", 0.08f32, 0.34f32, 0.70f32, -0.22f32, 2204u64), 0.12f32, 2.0)
+        mix = layer(mix, sfx_layer("metal_pipe", 0.07f32, 0.30f32, 0.60f32, 0.20f32, 2205u64), 0.10f32, 7.4)
+        mix = layer(mix, sfx_layer("metal_pipe", 0.09f32, 0.32f32, 0.65f32, -0.06f32, 2206u64), 0.12f32, 12.8)
+        mix = layer(mix, sfx_layer("metal_pipe", 0.07f32, 0.28f32, 0.55f32, 0.16f32, 2207u64), 0.10f32, 18.2)
+        mix = layer(mix, sfx_layer("metal_pipe", 0.08f32, 0.30f32, 0.60f32, -0.14f32, 2208u64), 0.11f32, 22.6)
+        mix = layer(mix, sfx_layer("soft_thud", 0.10f32, 0.42f32, 0.50f32, 0.0f32, 2209u64), 0.10f32, 4.8)
+        mix = layer(mix, sfx_layer("soft_thud", 0.08f32, 0.38f32, 0.45f32, 0.12f32, 2210u64), 0.08f32, 15.6)
+        mix = layer(mix, sfx_layer("void_whisper", 0.08f32, 0.60f32, 8.0f32, -0.25f32, 2211u64), 0.10f32, 0.5)
+    } else if track == "listen" {
+        let sub: [sounds.SynthNote; 1] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 31.0, vel: 0.14, pan: 0.0 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub, total, 2301u64, 0.14f32, 0.94f32, 0.30f32), 0.18f32, 0.0)
+        let choir: [sounds.SynthNote; 4] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.8, midi: 45.0, vel: 0.16, pan: -0.18 },
+            sounds.SynthNote { at_s: 0.2, dur_s: 25.4, midi: 52.0, vel: 0.14, pan: 0.16 },
+            sounds.SynthNote { at_s: 0.5, dur_s: 25.0, midi: 57.0, vel: 0.12, pan: -0.06 },
+            sounds.SynthNote { at_s: 1.0, dur_s: 24.5, midi: 64.0, vel: 0.09, pan: 0.10 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir, total, 2302u64, 0.26f32, 0.88f32, 0.92f32), 0.34f32, 0.0)
+        let bow: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 26.0, midi: 38.0, vel: 0.14, pan: -0.10 },
+            sounds.SynthNote { at_s: 0.6, dur_s: 25.2, midi: 45.0, vel: 0.12, pan: 0.12 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow, total, 2303u64, 0.22f32, 0.90f32, 0.90f32), 0.26f32, 0.0)
+        let arm: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.8, dur_s: 24.8, midi: 57.0, vel: 0.08, pan: 0.14 },
+            sounds.SynthNote { at_s: 1.6, dur_s: 23.8, midi: 64.0, vel: 0.07, pan: -0.12 },
+        ]
+        mix = layer(mix, synth_layer("glass_armonica", arm, total, 2304u64, 0.32f32, 0.82f32, 0.88f32), 0.16f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.12f32, 0.58f32, 25.0f32, 0.04f32, 2305u64), 0.18f32, 0.0)
+        mix = layer(mix, sfx_layer("void_whisper", 0.07f32, 0.55f32, 9.0f32, 0.26f32, 2306u64), 0.08f32, 3.0)
+    } else {
+        let sub: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 28.0, vel: 0.18, pan: 0.0 },
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.0, midi: 35.0, vel: 0.13, pan: 0.02 },
+        ]
+        mix = layer(mix, synth_layer("analog_sub", sub, total, 2101u64, 0.14f32, 0.94f32, 0.24f32), 0.28f32, 0.0)
+        let bow: [sounds.SynthNote; 3] = [
+            sounds.SynthNote { at_s: 0.0, dur_s: 25.8, midi: 38.0, vel: 0.17, pan: -0.18 },
+            sounds.SynthNote { at_s: 0.35, dur_s: 25.2, midi: 45.0, vel: 0.14, pan: 0.16 },
+            sounds.SynthNote { at_s: 0.9, dur_s: 24.5, midi: 50.0, vel: 0.11, pan: -0.04 },
+        ]
+        mix = layer(mix, synth_layer("bowed_glass", bow, total, 2102u64, 0.20f32, 0.92f32, 0.88f32), 0.30f32, 0.0)
+        let choir: [sounds.SynthNote; 2] = [
+            sounds.SynthNote { at_s: 0.4, dur_s: 24.8, midi: 45.0, vel: 0.11, pan: -0.10 },
+            sounds.SynthNote { at_s: 0.9, dur_s: 24.2, midi: 52.0, vel: 0.09, pan: 0.12 },
+        ]
+        mix = layer(mix, synth_layer("choir_cathedral", choir, total, 2103u64, 0.22f32, 0.88f32, 0.90f32), 0.20f32, 0.0)
+        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.10f32, 0.56f32, 25.0f32, -0.06f32, 2104u64), 0.16f32, 0.0)
+        mix = layer(mix, sfx_layer("void_whisper", 0.09f32, 0.64f32, 8.0f32, -0.28f32, 2105u64), 0.11f32, 1.0)
+        mix = layer(mix, sfx_layer("void_whisper", 0.07f32, 0.58f32, 7.0f32, 0.24f32, 2106u64), 0.09f32, 10.5)
+        mix = layer(mix, sfx_layer("void_whisper", 0.08f32, 0.60f32, 7.5f32, 0.10f32, 2107u64), 0.10f32, 18.0)
+    }
+    let looped: sounds.AudioBuffer = amb_loopify(mix, 24.0, 2.0)
+    looped
+}
+
+pub fn render_ambience(track: str) -> audio.Buffer {
+    studio_to_audio(render_ambience_raw(track))
+}
+
+pub fn render_ambience_wav(track: str) -> Vec<u8> {
+    sounds.encode_wav_i16(render_ambience_raw(track))
+}

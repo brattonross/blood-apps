@@ -1,0 +1,114 @@
+const scene = C.scene;
+scene.render.engine = 'CYCLES';
+scene.cycles.samples = 80;
+scene.cycles.use_denoising = true;
+scene.cycles.device = 'GPU';
+scene.render.resolution_x = 1024;
+scene.render.resolution_y = 1024;
+scene.render.resolution_percentage = 100;
+scene.render.image_settings.file_format = 'PNG';
+scene.view_settings.look = 'AgX - Medium High Contrast';
+
+const m = D.materials.new('StoneSlab');
+m.use_nodes = true;
+const nt = m.node_tree;
+nt.nodes.clear();
+const out = nt.nodes.new('ShaderNodeOutputMaterial');
+const bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled');
+bsdf.inputs.get('Roughness').default_value = 0.78;
+bsdf.inputs.get('Specular IOR Level').default_value = 0.45;
+
+const coord = nt.nodes.new('ShaderNodeTexCoord');
+const big = nt.nodes.new('ShaderNodeTexNoise');
+big.noise_dimensions = '3D';
+big.inputs.get('Scale').default_value = 2.6;
+big.inputs.get('Detail').default_value = 10.0;
+big.inputs.get('Roughness').default_value = 0.66;
+nt.links.new(coord.outputs.get('Object'), big.inputs.get('Vector'));
+const ramp = nt.nodes.new('ShaderNodeValToRGB');
+ramp.color_ramp.elements[0].position = 0.28;
+ramp.color_ramp.elements[0].color = [0.045, 0.040, 0.036, 1];
+ramp.color_ramp.elements[1].position = 0.78;
+ramp.color_ramp.elements[1].color = [0.34, 0.315, 0.285, 1];
+nt.links.new(big.outputs.get('Fac'), ramp.inputs.get('Fac'));
+
+const vor = nt.nodes.new('ShaderNodeTexVoronoi');
+vor.feature = 'DISTANCE_TO_EDGE';
+vor.inputs.get('Scale').default_value = 2.3;
+const coord2 = nt.nodes.new('ShaderNodeTexCoord');
+nt.links.new(coord2.outputs.get('Object'), vor.inputs.get('Vector'));
+const vramp = nt.nodes.new('ShaderNodeValToRGB');
+vramp.color_ramp.elements[0].position = 0.006;
+vramp.color_ramp.elements[0].color = [0.015, 0.013, 0.012, 1];
+vramp.color_ramp.elements[1].position = 0.10;
+vramp.color_ramp.elements[1].color = [1, 1, 1, 1];
+nt.links.new(vor.outputs.get('Distance'), vramp.inputs.get('Fac'));
+
+const mix = nt.nodes.new('ShaderNodeMix');
+mix.data_type = 'RGBA';
+mix.blend_type = 'MULTIPLY';
+mix.inputs.get('Factor').default_value = 0.78;
+nt.links.new(ramp.outputs.get('Color'), mix.inputs.get('A'));
+nt.links.new(vramp.outputs.get('Color'), mix.inputs.get('B'));
+nt.links.new(mix.outputs.get('Result'), bsdf.inputs.get('Base Color'));
+
+const fine = nt.nodes.new('ShaderNodeTexNoise');
+fine.noise_dimensions = '3D';
+fine.inputs.get('Scale').default_value = 16.0;
+fine.inputs.get('Detail').default_value = 8.0;
+fine.inputs.get('Roughness').default_value = 0.72;
+const coord3 = nt.nodes.new('ShaderNodeTexCoord');
+nt.links.new(coord3.outputs.get('Object'), fine.inputs.get('Vector'));
+const bump = nt.nodes.new('ShaderNodeBump');
+bump.inputs.get('Strength').default_value = 0.8;
+bump.inputs.get('Distance').default_value = 0.12;
+nt.links.new(fine.outputs.get('Fac'), bump.inputs.get('Height'));
+nt.links.new(bump.outputs.get('Normal'), bsdf.inputs.get('Normal'));
+nt.links.new(bsdf.outputs.get('BSDF'), out.inputs.get('Surface'));
+
+bpy.ops.mesh.primitive_plane_add({size: 8.0, location: [0, 0, 0]});
+const plane = C.active_object;
+plane.name = 'StoneSurface';
+plane.data.materials.append(m);
+const sub = plane.modifiers.new('Subdivide', 'SUBSURF');
+sub.subdivision_type = 'SIMPLE';
+sub.levels = 6;
+sub.render_levels = 6;
+const tex = D.textures.new('RockClouds', 'CLOUDS');
+tex.noise_scale = 1.2;
+tex.noise_depth = 3;
+const disp = plane.modifiers.new('Displace', 'DISPLACE');
+disp.texture = tex;
+disp.strength = 0.38;
+disp.texture_coords = 'GLOBAL';
+
+bpy.ops.object.camera_add({location: [0, 0, 8.0], rotation: [0, 0, 0]});
+const cam = C.active_object;
+cam.name = 'StoneCam';
+cam.data.type = 'ORTHO';
+cam.data.ortho_scale = 3.2;
+scene.camera = cam;
+
+bpy.ops.object.light_add({type: 'AREA', location: [2.2, -1.8, 4.2], rotation: [0.4, 0.35, 0]});
+const key = C.active_object;
+key.data.energy = 650;
+key.data.size = 3.5;
+key.data.color = [1.0, 0.95, 0.86];
+bpy.ops.object.light_add({type: 'AREA', location: [-2.6, 2.0, 3.4], rotation: [-0.5, -0.4, 0]});
+const fill = C.active_object;
+fill.data.energy = 190;
+fill.data.size = 3.0;
+fill.data.color = [0.55, 0.70, 1.0];
+
+const wnt = D.worlds.new('StoneWorld').node_tree;
+scene.world = D.worlds.new('StoneWorld');
+scene.world.use_nodes = true;
+const wn = scene.world.node_tree;
+wn.nodes.clear();
+const wo = wn.nodes.new('ShaderNodeOutputWorld');
+const wb = wn.nodes.new('ShaderNodeBackground');
+wb.inputs.get('Color').default_value = [0.08, 0.09, 0.11, 1];
+wb.inputs.get('Strength').default_value = 0.5;
+wn.links.new(wb.outputs.get('Background'), wo.inputs.get('Surface'));
+
+return {ok: true};

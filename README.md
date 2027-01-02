@@ -5,9 +5,11 @@ Personal Blood applications for the desktop, audio and Discord workflows.
 | App | Description |
 |---|---|
 | [`bamp`](bamp/) | Retro terminal music player with native ALSA output and streaming FLAC decoding |
-| [`battune`](battune/) | Mood-aware theme, generative Ink Field wallpaper and Attunement state daemon |
-| [`bchime`](bchime/) | Ink & Ember procedural desktop sound cues daemon and CLI |
-| [`binkfield`](binkfield/) | Animated liquid Ink Field layer-shell wallpaper |
+| [`battune`](battune/) | Mood-aware theme, reactive wallpaper state and Attunement daemon |
+| [`bsound`](bsound/) | Desktop sound cues and ambient beds, notification/system bridges |
+| [`bwall`](bwall/) | Reactive layer-shell wallpaper: Ink Field and Dungeon Cathedral |
+| [`bperimeter`](bperimeter/) | Calm notification holding pen and ambient attention perimeter |
+| [`bscene`](bscene/) | Reactive scene state: task weather, calendar horizon, system pressure and idle |
 | [`bbot`](bbot/) | Discord gateway v10 bot with worker-pool command dispatch |
 | [`bcava`](bcava/) | PipeWire/PulseAudio monitor spectrum visualizer |
 | [`bplay`](bplay/) | Native ALSA FLAC playback and decode-to-WAV CLI |
@@ -27,7 +29,7 @@ blood build -o <binary>
 
 The current toolchain is Blood 0.0.25 with Clang 16+. Desktop builds need the
 system libraries named in each app's `package.blood` (ALSA, PulseAudio,
-Wayland/EGL for `binkfield`, and GTK4 layer shell and Vulkan for `bshell`).
+Wayland/EGL for `bwall`, and GTK4 layer shell and Vulkan for `bshell`).
 
 `bbot` takes its Discord token from the `DISCORD_TOKEN` environment variable.
 Local `.envrc` files are ignored and are never committed.

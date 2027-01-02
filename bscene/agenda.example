@@ -1,0 +1,7 @@
+# bscene agenda — one local event per line, 24-hour local time.
+# Copy to ~/.config/bscene/agenda and edit, or point BSCENE_AGENDA at another file.
+# A single start time assumes a 60 minute event.
+#
+# 09:30-10:00 Standup
+# 10:15-12:00 Deep work block
+# 14:00 Design review
