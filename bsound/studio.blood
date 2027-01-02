@@ -662,75 +662,15 @@ fn amb_loopify(move src: sounds.AudioBuffer, loop_s: f64, fade_s: f64) -> sounds
 fn render_ambience_raw(track: str) -> sounds.AudioBuffer {
     let total: f64 = 26.0
     let mix: sounds.AudioBuffer = blank(total)
-    if track == "gaming" {
-        let sub: [sounds.SynthNote; 2] = [
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 28.0, vel: 0.20, pan: 0.0 },
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.0, midi: 33.0, vel: 0.16, pan: 0.0 },
-        ]
-        mix = layer(mix, synth_layer("analog_sub", sub, total, 2201u64, 0.14f32, 0.94f32, 0.22f32), 0.26f32, 0.0)
-        let iron: [sounds.SynthNote; 3] = [
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 38.0, vel: 0.16, pan: -0.16 },
-            sounds.SynthNote { at_s: 0.4, dur_s: 25.0, midi: 45.0, vel: 0.13, pan: 0.18 },
-            sounds.SynthNote { at_s: 0.9, dur_s: 24.6, midi: 50.0, vel: 0.10, pan: -0.04 },
-        ]
-        mix = layer(mix, synth_layer("bowed_glass", iron, total, 2202u64, 0.22f32, 0.90f32, 0.86f32), 0.28f32, 0.0)
-        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.16f32, 0.62f32, 24.0f32, 0.08f32, 2203u64), 0.26f32, 0.0)
-        mix = layer(mix, sfx_layer("metal_pipe", 0.08f32, 0.34f32, 0.70f32, -0.22f32, 2204u64), 0.12f32, 2.0)
-        mix = layer(mix, sfx_layer("metal_pipe", 0.07f32, 0.30f32, 0.60f32, 0.20f32, 2205u64), 0.10f32, 7.4)
-        mix = layer(mix, sfx_layer("metal_pipe", 0.09f32, 0.32f32, 0.65f32, -0.06f32, 2206u64), 0.12f32, 12.8)
-        mix = layer(mix, sfx_layer("metal_pipe", 0.07f32, 0.28f32, 0.55f32, 0.16f32, 2207u64), 0.10f32, 18.2)
-        mix = layer(mix, sfx_layer("metal_pipe", 0.08f32, 0.30f32, 0.60f32, -0.14f32, 2208u64), 0.11f32, 22.6)
-        mix = layer(mix, sfx_layer("soft_thud", 0.10f32, 0.42f32, 0.50f32, 0.0f32, 2209u64), 0.10f32, 4.8)
-        mix = layer(mix, sfx_layer("soft_thud", 0.08f32, 0.38f32, 0.45f32, 0.12f32, 2210u64), 0.08f32, 15.6)
-        mix = layer(mix, sfx_layer("void_whisper", 0.08f32, 0.60f32, 8.0f32, -0.25f32, 2211u64), 0.10f32, 0.5)
-    } else if track == "listen" {
-        let sub: [sounds.SynthNote; 1] = [
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 31.0, vel: 0.14, pan: 0.0 },
-        ]
-        mix = layer(mix, synth_layer("analog_sub", sub, total, 2301u64, 0.14f32, 0.94f32, 0.30f32), 0.18f32, 0.0)
-        let choir: [sounds.SynthNote; 4] = [
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.8, midi: 45.0, vel: 0.16, pan: -0.18 },
-            sounds.SynthNote { at_s: 0.2, dur_s: 25.4, midi: 52.0, vel: 0.14, pan: 0.16 },
-            sounds.SynthNote { at_s: 0.5, dur_s: 25.0, midi: 57.0, vel: 0.12, pan: -0.06 },
-            sounds.SynthNote { at_s: 1.0, dur_s: 24.5, midi: 64.0, vel: 0.09, pan: 0.10 },
-        ]
-        mix = layer(mix, synth_layer("choir_cathedral", choir, total, 2302u64, 0.26f32, 0.88f32, 0.92f32), 0.34f32, 0.0)
-        let bow: [sounds.SynthNote; 2] = [
-            sounds.SynthNote { at_s: 0.0, dur_s: 26.0, midi: 38.0, vel: 0.14, pan: -0.10 },
-            sounds.SynthNote { at_s: 0.6, dur_s: 25.2, midi: 45.0, vel: 0.12, pan: 0.12 },
-        ]
-        mix = layer(mix, synth_layer("bowed_glass", bow, total, 2303u64, 0.22f32, 0.90f32, 0.90f32), 0.26f32, 0.0)
-        let arm: [sounds.SynthNote; 2] = [
-            sounds.SynthNote { at_s: 0.8, dur_s: 24.8, midi: 57.0, vel: 0.08, pan: 0.14 },
-            sounds.SynthNote { at_s: 1.6, dur_s: 23.8, midi: 64.0, vel: 0.07, pan: -0.12 },
-        ]
-        mix = layer(mix, synth_layer("glass_armonica", arm, total, 2304u64, 0.32f32, 0.82f32, 0.88f32), 0.16f32, 0.0)
-        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.12f32, 0.58f32, 25.0f32, 0.04f32, 2305u64), 0.18f32, 0.0)
-        mix = layer(mix, sfx_layer("void_whisper", 0.07f32, 0.55f32, 9.0f32, 0.26f32, 2306u64), 0.08f32, 3.0)
-    } else {
-        let sub: [sounds.SynthNote; 2] = [
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.5, midi: 28.0, vel: 0.18, pan: 0.0 },
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.0, midi: 35.0, vel: 0.13, pan: 0.02 },
-        ]
-        mix = layer(mix, synth_layer("analog_sub", sub, total, 2101u64, 0.14f32, 0.94f32, 0.24f32), 0.28f32, 0.0)
-        let bow: [sounds.SynthNote; 3] = [
-            sounds.SynthNote { at_s: 0.0, dur_s: 25.8, midi: 38.0, vel: 0.17, pan: -0.18 },
-            sounds.SynthNote { at_s: 0.35, dur_s: 25.2, midi: 45.0, vel: 0.14, pan: 0.16 },
-            sounds.SynthNote { at_s: 0.9, dur_s: 24.5, midi: 50.0, vel: 0.11, pan: -0.04 },
-        ]
-        mix = layer(mix, synth_layer("bowed_glass", bow, total, 2102u64, 0.20f32, 0.92f32, 0.88f32), 0.30f32, 0.0)
-        let choir: [sounds.SynthNote; 2] = [
-            sounds.SynthNote { at_s: 0.4, dur_s: 24.8, midi: 45.0, vel: 0.11, pan: -0.10 },
-            sounds.SynthNote { at_s: 0.9, dur_s: 24.2, midi: 52.0, vel: 0.09, pan: 0.12 },
-        ]
-        mix = layer(mix, synth_layer("choir_cathedral", choir, total, 2103u64, 0.22f32, 0.88f32, 0.90f32), 0.20f32, 0.0)
-        mix = layer(mix, sfx_layer("bowed_tine_drone", 0.10f32, 0.56f32, 25.0f32, -0.06f32, 2104u64), 0.16f32, 0.0)
-        mix = layer(mix, sfx_layer("void_whisper", 0.09f32, 0.64f32, 8.0f32, -0.28f32, 2105u64), 0.11f32, 1.0)
-        mix = layer(mix, sfx_layer("void_whisper", 0.07f32, 0.58f32, 7.0f32, 0.24f32, 2106u64), 0.09f32, 10.5)
-        mix = layer(mix, sfx_layer("void_whisper", 0.08f32, 0.60f32, 7.5f32, 0.10f32, 2107u64), 0.10f32, 18.0)
-    }
-    let looped: sounds.AudioBuffer = amb_loopify(mix, 24.0, 2.0)
-    looped
+    let seed_base: u64 = if track == "gaming" { 3201u64 } else if track == "listen" { 3301u64 } else { 3101u64 }
+    let sub: [sounds.SynthNote; 4] = [
+        sounds.SynthNote { at_s: 0.0, dur_s: 25.8, midi: 26.0, cents: -4.0f32, vel: 0.22, pan: -0.08 },
+        sounds.SynthNote { at_s: 0.0, dur_s: 25.4, midi: 33.0, cents: 4.0f32, vel: 0.17, pan: 0.08 },
+        sounds.SynthNote { at_s: 0.0, dur_s: 25.0, midi: 38.0, cents: -2.0f32, vel: 0.10, pan: 0.0 },
+        sounds.SynthNote { at_s: 0.0, dur_s: 24.6, midi: 45.0, cents: 2.0f32, vel: 0.045, pan: 0.0 },
+    ]
+    mix = layer(mix, synth_layer("analog_sub", sub, total, seed_base, 0.10f32, 0.96f32, 0.16f32), 0.62f32, 0.0)
+    amb_loopify(mix, 24.0, 2.0)
 }
 
 pub fn render_ambience(track: str) -> audio.Buffer {
