@@ -662,7 +662,7 @@ fn amb_loopify(move src: sounds.AudioBuffer, loop_s: f64, fade_s: f64) -> sounds
 fn render_ambience_raw(track: str) -> sounds.AudioBuffer {
     let total: f64 = 26.0
     let mix: sounds.AudioBuffer = blank(total)
-    let seed_base: u64 = if track == "gaming" { 3501u64 } else if track == "listen" { 3601u64 } else { 3401u64 }
+    let seed_base: u64 = if track == "gaming" { 3601u64 } else if track == "listen" { 3701u64 } else { 3501u64 }
     let sub: [sounds.SynthNote; 4] = [
         sounds.SynthNote { at_s: 0.0, dur_s: 25.8, midi: 22.0, cents: -4.0f32, vel: 0.18, pan: -0.05 },
         sounds.SynthNote { at_s: 0.0, dur_s: 25.4, midi: 28.0, cents: 4.0f32, vel: 0.13, pan: 0.05 },
@@ -670,18 +670,37 @@ fn render_ambience_raw(track: str) -> sounds.AudioBuffer {
         sounds.SynthNote { at_s: 11.0, dur_s: 14.6, midi: 29.0, cents: 3.0f32, vel: 0.05, pan: 0.0 },
     ]
     mix = layer(mix, synth_layer("analog_sub", sub, total, seed_base, 0.08f32, 0.97f32, 0.16f32), 0.36f32, 0.0)
-    let choir_low: [sounds.SynthNote; 4] = [
-        sounds.SynthNote { at_s: 0.0, dur_s: 16.0, midi: 38.0, cents: -3.0f32, vel: 0.11, pan: -0.18 },
+    let pad: [sounds.SynthNote; 4] = [
+        sounds.SynthNote { at_s: 0.0, dur_s: 16.0, midi: 38.0, cents: -3.0f32, vel: 0.11, pan: -0.16 },
         sounds.SynthNote { at_s: 4.5, dur_s: 16.0, midi: 45.0, cents: 2.0f32, vel: 0.09, pan: 0.16 },
         sounds.SynthNote { at_s: 9.5, dur_s: 15.0, midi: 41.0, cents: -2.0f32, vel: 0.08, pan: -0.06 },
-        sounds.SynthNote { at_s: 15.0, dur_s: 10.5, midi: 43.0, cents: 3.0f32, vel: 0.065, pan: 0.10 },
+        sounds.SynthNote { at_s: 15.0, dur_s: 10.5, midi: 48.0, cents: 3.0f32, vel: 0.06, pan: 0.10 },
     ]
-    mix = layer(mix, synth_layer("choir_cathedral", choir_low, total, seed_base + 1u64, 0.20f32, 0.90f32, 0.88f32), 0.34f32, 0.0)
-    let choir_high: [sounds.SynthNote; 2] = [
-        sounds.SynthNote { at_s: 3.0, dur_s: 12.0, midi: 50.0, cents: 0.0f32, vel: 0.05, pan: 0.14 },
-        sounds.SynthNote { at_s: 14.0, dur_s: 11.0, midi: 53.0, cents: -2.0f32, vel: 0.04, pan: -0.12 },
+    mix = layer(mix, synth_layer("bowed_glass", pad, total, seed_base + 1u64, 0.18f32, 0.92f32, 0.86f32), 0.24f32, 0.0)
+    let choir: [sounds.SynthNote; 2] = [
+        sounds.SynthNote { at_s: 1.0, dur_s: 14.0, midi: 38.0, cents: 0.0f32, vel: 0.06, pan: -0.12 },
+        sounds.SynthNote { at_s: 13.0, dur_s: 12.0, midi: 45.0, cents: -2.0f32, vel: 0.05, pan: 0.12 },
     ]
-    mix = layer(mix, synth_layer("choir_cathedral", choir_high, total, seed_base + 2u64, 0.18f32, 0.90f32, 0.90f32), 0.12f32, 0.0)
+    mix = layer(mix, synth_layer("choir_cathedral", choir, total, seed_base + 2u64, 0.20f32, 0.90f32, 0.90f32), 0.13f32, 0.0)
+    let motif: [sounds.SynthNote; 16] = [
+        sounds.SynthNote { at_s: 0.0, dur_s: 2.4, midi: 50.0, vel: 0.052, pan: -0.10 },
+        sounds.SynthNote { at_s: 1.4, dur_s: 2.4, midi: 53.0, vel: 0.044, pan: 0.08 },
+        sounds.SynthNote { at_s: 2.8, dur_s: 2.4, midi: 57.0, vel: 0.048, pan: -0.04 },
+        sounds.SynthNote { at_s: 4.2, dur_s: 2.6, midi: 60.0, vel: 0.040, pan: 0.12 },
+        sounds.SynthNote { at_s: 6.2, dur_s: 2.4, midi: 57.0, vel: 0.045, pan: -0.08 },
+        sounds.SynthNote { at_s: 7.6, dur_s: 2.4, midi: 53.0, vel: 0.043, pan: 0.06 },
+        sounds.SynthNote { at_s: 9.0, dur_s: 2.4, midi: 52.0, vel: 0.040, pan: -0.12 },
+        sounds.SynthNote { at_s: 10.2, dur_s: 2.6, midi: 50.0, vel: 0.042, pan: 0.04 },
+        sounds.SynthNote { at_s: 12.5, dur_s: 2.4, midi: 50.0, vel: 0.048, pan: 0.08 },
+        sounds.SynthNote { at_s: 13.9, dur_s: 2.4, midi: 53.0, vel: 0.040, pan: -0.06 },
+        sounds.SynthNote { at_s: 15.3, dur_s: 2.4, midi: 57.0, vel: 0.045, pan: 0.04 },
+        sounds.SynthNote { at_s: 16.7, dur_s: 2.6, midi: 60.0, vel: 0.038, pan: -0.10 },
+        sounds.SynthNote { at_s: 18.7, dur_s: 2.4, midi: 57.0, vel: 0.042, pan: 0.10 },
+        sounds.SynthNote { at_s: 20.1, dur_s: 2.4, midi: 53.0, vel: 0.040, pan: -0.04 },
+        sounds.SynthNote { at_s: 21.5, dur_s: 2.2, midi: 52.0, vel: 0.036, pan: 0.08 },
+        sounds.SynthNote { at_s: 22.7, dur_s: 1.6, midi: 50.0, vel: 0.038, pan: -0.06 },
+    ]
+    mix = layer(mix, synth_layer("fm_pluck", motif, total, seed_base + 3u64, 0.18f32, 0.88f32, 0.88f32), 0.13f32, 0.0)
     amb_loopify(mix, 24.0, 2.0)
 }
 
