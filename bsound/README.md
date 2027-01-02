@@ -76,7 +76,7 @@ notification variants `notify_chat`, `notify_cal`, `notify_sys`, `notify_media`.
 All are built with the Blood-sound (`sounds`) instruments and get slow pitch,
 pan and timing variation per event.
 
-`bsound ambience [DIR]` renders a seamless 24-second evolving low dungeon-synth bed: sub drone, bowed-glass pad, faint choir and a sparse minor fm-pluck motif
+`bsound ambience [DIR]` renders a seamless 24-second dungeon-synth bed: a slow Dm–Bb–F–C modal progression on harmonium, analog sub bass, bowed-glass and choir pads, a sparse fm-pluck lead with glass-armonica answers, bowed-vibes blooms and a very quiet soft pulse
 (`drone.wav`, with matching `gaming.wav` and `listen.wav` variants) from
 Blood-sound layers into `~/.local/share/ritual/ambience` (default).
 `~/.config/hypr/scripts/ritual-ambience.py` plays it quietly, following idle,
